@@ -110,9 +110,9 @@ The `citylist` server binary provides operator-only maintenance commands separat
 | `citylist --maintenance data export --owner PREFIX [--output FILE]` | Export an owner's metadata as a private JSON file. Use `--output -` to write JSON to standard output. The export does not contain token values. |
 | `citylist --maintenance data delete --owner PREFIX [--yes]` | Delete the owner and associated tokens after typing the owner ID; `--yes` skips that confirmation for scripts. |
 | `citylist --maintenance compliance report` | Print enabled standards, effective retention settings, aggregate counts, recent compliance-event count, and last backup time. |
-| `citylist --maintenance backup [file] [--include-ssl] [--include-data]` | Create and verify a backup. A local SQLite database or enabled libSQL SQLite cache is included; the remote database itself is never archived. |
+| `citylist --maintenance backup [file] [--include-ssl] [--include-data]` | Create and verify a backup. A local SQLite database is included; a remote libSQL database and its derived local cache are not archived. Every `app_secrets` row is exported in `app_secrets.json`; the archived `secrets.yml` blanks the operator token and backup password. |
 | `citylist --maintenance backup test [file]` | Verify the selected or newest backup archive and its integrity. |
-| `citylist --maintenance restore [FILE]` | Restore configuration and local database state; with no file, restore the newest verified full backup. A restored database seeds a configured remote libSQL database only when that remote database is empty. |
+| `citylist --maintenance restore [FILE]` | Restore configuration and local database state; with no file, restore the newest verified full backup. A restored database seeds an empty remote libSQL database; archived `app_secrets` replace local rows and initialize remote rows only when none exist. A remote key mismatch keeps live secret rows and PGP files and warns that archived-key reports may remain unreadable. |
 | `citylist --maintenance tor status` | Show the running Tor service and vanity-search progress; when the server is stopped, read the saved onion address from disk. |
 | `citylist --maintenance tor validate` | Validate the configured Tor options without starting a Tor process. When the server is stopped, validation uses the local configuration. |
 | `citylist --maintenance tor restart` | Restart the Tor process owned by the running Citylist server. |
@@ -122,7 +122,7 @@ The `citylist` server binary provides operator-only maintenance commands separat
 | `citylist --maintenance tor vanity apply [ADDRESS] [--yes]` | Apply a saved candidate; the address may be omitted when exactly one candidate exists. Requires typed confirmation unless `--yes` is provided. |
 | `citylist --maintenance tor import-keys ABSOLUTE_PATH [--yes]` | Import an existing Tor key directory. Requires typed confirmation unless `--yes` is provided. |
 
-These commands use the configured SQLite or libSQL database. `token revoke` confirms the prefix before changing state; revoking a primary token affects every linked token for that owner. Data export and deletion identify the owner using a prefix shown by `token list`. A remote database is never included in a backup; the local SQLite cache is included when enabled. For all server options, run `citylist --help` or `citylist --maintenance --help`.
+These commands use the configured SQLite or libSQL database. `token revoke` confirms the prefix before changing state; revoking a primary token affects every linked token for that owner. Data export and deletion identify the owner using a prefix shown by `token list`. A remote database and its derived local SQLite cache are never included in a backup; `app_secrets` are exported to `app_secrets.json`. For all server options, run `citylist --help` or `citylist --maintenance --help`.
 
 Tor maintenance commands use loopback-only internal server endpoints and require root or the configured operator token. Read-only status and validation can run with the server stopped; process-changing commands require a running server and report `Error: no running server detected — start the server first` otherwise. The server's `--status` output includes its port, mode, uptime, and enabled Tor and I2P overlay status.
 
@@ -139,7 +139,7 @@ The `citylist` server binary exposes the persistent background scheduler for loc
 | `citylist --maintenance scheduler disable ID` | Disable a registered task and persist the change. |
 | `citylist --maintenance scheduler history ID` | Show the task's recent execution history. |
 
-Task IDs are listed by `citylist --maintenance scheduler list`. Tasks that depend on an inactive optional service are not registered. Scheduler output is written to the invoking terminal; normal scheduled execution writes to the configured logs.
+Task IDs are listed by `citylist --maintenance scheduler list`. Tasks that depend on an inactive optional service are not registered. Scheduler output is written to the invoking terminal; normal scheduled execution writes to the configured logs. Each task uses a persistent database lease shared with the server; a CLI run cannot overlap an active server run. The default task timeout is `1h`, and a stale lease is taken over after twice that timeout (at least 10 minutes).
 
 ## Updates
 

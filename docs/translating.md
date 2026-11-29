@@ -41,6 +41,10 @@ The Go tests compare catalog keys, placeholders, metadata, and plural categories
 make test
 ```
 
+## Date and time formats
+
+Each locale catalog defines `format.date`, `format.time`, and `format.datetime` using Go reference-time layouts. The optional `format.am`, `format.pm`, and ten-character `format.digits` values localize day periods and numerals. The server uses the configured `TZ` IANA timezone, defaulting to `America/New_York`; requests over Tor always display timestamps in UTC. Code without a request must use `i18n.FormatTimeInZone` with an explicit IANA timezone, never the host's implicit local timezone. Keep machine-readable timestamps and protocol dates in their canonical formats.
+
 Go tests run in the configured Docker toolchain; do not run Go tests directly on the host.
 
 ## Translation guidance

@@ -11,7 +11,7 @@ Citylist offers public read-only interfaces for browser applications, scripts, a
 - GraphQL query explorer: `/server/docs/graphql`
 - Locale catalogs: `/locales/en.json`, `/locales/es.json`, `/locales/fr.json`, `/locales/de.json`, `/locales/it.json`, and `/locales/ar.json`
 
-GraphQL GET requests use `query` and may include JSON-encoded `variables` and `operationName`. GET executes read-only queries only; a request without `query` returns a usage message. The GraphQL explorer includes a direct endpoint link for clients without JavaScript.
+GraphQL GET requests use `query` and may include JSON-encoded `variables` and `operationName`. GET executes read-only queries only; a request without `query` returns HTTP 422 with `Content-Type: application/graphql-response+json` and a GraphQL `errors` array. The versioned endpoint and alias share this contract. The GraphQL explorer includes a direct endpoint link for clients without JavaScript.
 
 Public API responses are CORS-enabled according to `server.cors.allowed_origins`, `server.cors.allow_credentials`, and `server.cors.max_age`. Defaults permit any origin for this public dataset API; wildcard origins are not returned with credential permission. JSON is the default representation; clients can request plain text with `Accept: text/plain` or use supported `.txt` routes. API details and limits are in the [API reference](api.md).
 
@@ -23,7 +23,7 @@ Configure the MCP client to use the server's origin and provide the protocol hea
 
 ## Browser application
 
-The web application server-renders its pages and consolidates browser behavior in the external `/static/js/app.js`; pages do not depend on inline scripts. It includes a web app manifest at `/manifest.json` and a service worker at `/sw.js`. The worker precaches version-stamped CSS, JavaScript, the icon, and Swagger UI assets. Page navigations use network-first caching: a page is cached only after a successful, non-redirected response, and an offline fallback is returned when no cached page is available. It does not intercept `/api/` responses, so data lookups and API documentation data still require a server response. When a new worker is ready, the page offers an update prompt and reloads after acceptance.
+The web application server-renders its pages and consolidates browser behavior in the external `/static/js/app.js`; pages do not depend on inline scripts. It includes a web app manifest at `/manifest.json` and a service worker at `/sw.js`. The worker precaches version-stamped CSS, JavaScript, the icon, and Swagger UI assets. Same-origin page navigations are network-first; only successful, non-redirected pages marked `X-Offline-Cache: public` are cached, keyed by URL, theme, language, and consent state. Pages with owner state or their own forms are not eligible. A request timeout or network failure uses the matching public copy, then a synthesized offline response; subresource failures return HTTP 504. API and protocol requests are not intercepted. Browser fetches time out after 30 seconds. API and event-stream responses carry the public `X-Build` stamp; a changed stamp offers a reload after the active request, with a warning when a form has unsaved edits. When a new worker is ready, the page offers an update prompt and reloads after acceptance.
 
 ## Discovery and security metadata
 

@@ -2,7 +2,9 @@
 
 Citylist serves public, read-only geographic data. Lookup endpoints require no visitor account or API key. The default REST prefix is `/api/v1`; the configured version is available in `server.api_version`.
 
-All successful JSON responses use the `ok`, `data`, and optional `count` envelope. Errors use `ok: false` with an `error` code and human-readable `message`. Requests are bounded and rate-limited to 120 requests per minute per client address by the current in-memory fixed-window limiter; limited responses include `Retry-After`.
+All successful JSON responses use the `ok`, `data`, and optional `count` envelope. Errors use `ok: false` with an `error` code and human-readable `message`. Requests are bounded and protected by persistent weighted-window rate limits. Anonymous and failed-authentication clearnet requests are counted by client IP; valid Bearer requests are counted per token. Tor requests use the exported circuit ID or one onion-wide bucket, and I2P requests use one I2P-wide bucket. Limited responses include `Retry-After`.
+
+API and server-sent event responses include the public build identifier in `X-Build`. Browser clients compare it with the rendered page stamp to offer a safe reload when the server updates.
 
 Error codes stay stable across languages; the `message` is translated using the resolved request language. The server uses `BAD_REQUEST` and `VALIDATION_FAILED` for invalid input, `UNAUTHORIZED`, `TOKEN_EXPIRED`, and `TOKEN_INVALID` for authentication failures, `FORBIDDEN`, `CSRF_FAILED`, and `ACCOUNT_LOCKED` for denied requests, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `CONFLICT`, `RATE_LIMITED`, `MAINTENANCE`, and `SERVER_ERROR` for the corresponding HTTP outcomes.
 
@@ -41,6 +43,7 @@ If the embedded postal dataset cannot be loaded, ZIP routes return `503` with th
 | `GET /api/v1/count` | City count. |
 | `GET /api/v1/count.txt` | Explicit plain-text city count. |
 | `GET /api/v1/server/healthz` | Public status, branding, build/runtime metadata, feature state, ordered component and dataset checks, and aggregate request statistics. |
+| `POST /api/v1/server/reports/{name}` | Public browser report intake. `name` is `csp`, `nel`, or `default`; accepts `application/csp-report` and `application/reports+json`, and returns `204 No Content`. Each canonical client IP has simultaneous weighted limits of 60 reports per 60 seconds and 10 per 10 seconds. The response never contains submitted report data. |
 | `GET /api/healthz` | Direct health alias. |
 | `GET /healthz` | Optional root alias, disabled unless `server.healthz.root.enabled` is true. |
 | `GET /api/autodiscover` | Public server details, configured `cli_min_version`, and the versions/checksums of verified CLI release assets found in `{data_dir}/cli` (or `cli.binary_download.dir`). |
@@ -65,7 +68,7 @@ The public server-rendered pages include `/server/about`, `/server/help`, `/serv
 | Project OpenPGP key | `/.well-known/pgp-key.asc` (only when a key exists and publication is enabled) |
 | Browser manifest and service worker | `/manifest.json`, `/sw.js` |
 
-GraphQL accepts POST JSON request bodies and form-encoded `query` submissions. GET accepts `query`, optional JSON-encoded `variables`, and optional `operationName`; it only executes the read-only query schema. A GET without `query` returns a short usage message. Request bodies and GET parameter values are capped at 1 MiB. The server-rendered explorer links directly to the GET endpoint for no-JavaScript clients. MCP uses Streamable HTTP revision `2026-07-28`, requires `Authorization: Bearer <token>` on every request, and ignores cookies. Issue an owner token using `POST /api/v1/server/preferences/tokens/primary`, then create a linked token for each MCP client on `/server/preferences/tokens`. Connection instructions are at `/server/help/mcp`.
+GraphQL accepts POST JSON request bodies and form-encoded `query` submissions. GET accepts `query`, optional JSON-encoded `variables`, and optional `operationName`; it only executes the read-only query schema. A GET without `query` returns HTTP 422 with `Content-Type: application/graphql-response+json` and `{"errors":[{"message":"Missing required query parameter: query"}]}`. Request bodies and GET parameter values are capped at 1 MiB. The server-rendered explorer links directly to the GET endpoint for no-JavaScript clients. MCP uses Streamable HTTP revision `2026-07-28`, requires `Authorization: Bearer <token>` on every request, and ignores cookies. Issue an owner token using `POST /api/v1/server/preferences/tokens/primary`, then create a linked token for each MCP client on `/server/preferences/tokens`. Connection instructions are at `/server/help/mcp`.
 
 The `/server/docs/swagger` and `/server/docs/graphql` pages load their pinned Swagger UI and GraphiQL libraries from the server's own static assets. Each page includes a `<noscript>` card linking to the corresponding plain JSON endpoint.
 
@@ -89,6 +92,7 @@ The following server routes are JSON APIs under the default `/api/v1` prefix. Th
 | `GET /api/v1/server/auth/check` | Bearer token | Validate an operator or owner token without returning its value. |
 | `GET /api/v1/server/swagger`, `/api/swagger` | Public | OpenAPI JSON. |
 | `GET /api/v1/server/healthz`, `/api/healthz` | Public | Machine-readable health response. |
+| `POST /api/v1/server/reports/{name}` | Public, machine-only | Accept browser CSP, NEL, and other Reporting API reports as `application/csp-report` or `application/reports+json`. The name is `csp`, `nel`, or `default`; accepted reports receive an empty `204` response and use simultaneous weighted per-IP ceilings of 60 per 60 seconds and 10 per 10 seconds. |
 | `GET`, `POST /api/v1/server/graphql`, `/api/graphql` | Public | Read-only GraphQL queries; GET uses `query`, optional `variables`, and `operationName` parameters. |
 | `POST /api/v1/server/mcp`, `/api/mcp`, `/mcp` | Owner or operator Bearer token | MCP Streamable HTTP lookup tools. |
 
@@ -117,7 +121,7 @@ The browser token page also provides CSRF-protected POST actions: `/server/prefe
 
 The owner-token cookie name is `citylist_owner_token_lgqdhqtw`, the stable value recorded in `IDEA.md`. A visitor can issue a primary owner token with `POST /server/preferences/token/create` or `POST /api/v1/server/preferences/tokens/primary`, and manage linked tokens from the token page. Revoking a primary token requires the last four characters as the confirmation value and deletes the owner plus its linked tokens; Citylist currently has no owner-owned resource records. REST lookup endpoints remain public; MCP requires a valid Bearer token. See the route tables below for the owner-token API actions.
 
-Server-rendered forms issue a `csrf_token` cookie and include the same random 32-byte base64url value in the form. Browser POST requests require a matching value in the `csrf_token` field or `X-CSRF-Token` header; missing or mismatched tokens receive `403`. The cookie is `Path=/`, lasts 12 hours, uses `SameSite=Strict`, and is Secure on HTTPS; it is not HttpOnly. Frontend POST bodies are capped at 1 MiB. Preference redirects are restricted to safe local paths.
+Server-rendered forms issue a `csrf_token` cookie and include the same signed, unpadded base64url value in the form. The 64-byte token contains a random 32-byte nonce and an HMAC-SHA-256 bound to the current owner-token cookie value. Browser writes require a matching value in the `csrf_token` field or `X-CSRF-Token` header; missing, mismatched, malformed, or noncanonical tokens receive `403`. The cookie is `Path=/`, lasts 12 hours, uses `SameSite=Strict`, and is Secure on HTTPS; it is not HttpOnly. Frontend request bodies are capped at 1 MiB. Preference redirects are restricted to safe local paths.
 
 `GET /api/v1/server/auth/check` is a machine-only check for a Bearer token. A valid operator token returns `data.kind: "operator"`; a valid primary or linked owner token returns `data.kind: "owner"`. Invalid or missing credentials return `401`. The response never echoes a credential. This check does not authenticate public data lookups.
 
