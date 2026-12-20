@@ -35,6 +35,9 @@ ARG COMMIT_ID
 ARG BUILD_EPOCH
 ARG OFFICIAL_SITE
 
+# Upgrade base packages before installing the required runtime packages.
+RUN apk update && apk upgrade --no-cache
+
 # Install required packages including Tor
 RUN apk add --no-cache \
     git \

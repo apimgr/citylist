@@ -113,6 +113,7 @@ $app_ip citylist.localhost
 EOF
 chmod 600 "$hosts_file"
 
+# shellcheck disable=SC2016
 timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --detach --name "$browser_container" --network "$test_network" --memory=2g --cpus=2 \
   --add-host="citylist:$app_ip" \
   --entrypoint /bin/sh chromedp/headless-shell:latest -c '
