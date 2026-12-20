@@ -14,6 +14,9 @@
 - Use responsive, accessible layouts, semantic HTML, keyboard support, and localized text.
 - Ensure every server page has complete, current content and behaves without JavaScript.
 - Verify pages at supported viewport sizes and keep styles within the project's CSS architecture.
+- Register the service worker only for an installed app or a page explicitly requiring it for IDEA.md push or sync behavior; an ordinary tab removes this app's prior worker and caches without reloading.
+- Register with `updateViaCache: 'none'`, check for updates at load, on visibility and reconnect, and hourly, and activate a worker already waiting when a page loads.
+- Keep a browser E2E test for a stale worker and its caches from a previous build.
 
 ## Key rules
 
