@@ -13,7 +13,8 @@
 - Preserve the project license and required attribution in source and distributed artifacts.
 - Keep the repository layout, required files, and naming aligned with PART 3.
 - Resolve config, data, cache, state, and log paths using PART 4 conventions.
-- Keep runtime/test/build data in project-scoped OS temp locations when required by the task instructions.
+- Keep runtime, test, build output, and caches outside the checkout under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; use its `runs/` subdirectory for disposable runs.
+- Keep local build output in `go/bin/` and `go/release/` under the project temp root.
 
 ## Key rules
 

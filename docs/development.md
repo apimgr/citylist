@@ -6,7 +6,7 @@
 - Docker with a running daemon; the project uses the `casjaysdev/go:latest` toolchain container for Go builds and tests.
 - A working Go toolchain container image, fetched by Docker when it is not already available.
 
-Go binaries and tests must run inside the configured container. Do not build Go binaries or execute the compiled server/client directly on the host. `make build` produces debug binaries with symbols under the ignored `binaries/` directory; `make release` produces stripped production artifacts under the ignored `releases/` directory without tagging or publishing.
+Go binaries and tests must run inside the configured container. Do not build Go binaries or execute the compiled server/client directly on the host. `make build` produces debug binaries with symbols under `${TMPDIR:-$HOME/.local/tmp}/apimgr/citylist/go/bin/`; `make release` produces stripped production artifacts under `${TMPDIR:-$HOME/.local/tmp}/apimgr/citylist/go/release/` without tagging or publishing. Go module and build caches use the matching `go/mod/` and `go/build/` directories.
 
 ## Build and test
 
@@ -18,7 +18,7 @@ tests/incus.sh
 tests/e2e.sh
 ```
 
-`make build` produces local and cross-platform debug server and CLI binaries for Linux, macOS, Windows, and FreeBSD on amd64 and arm64. These retain symbols and DWARF, disable optimization and inlining, and do not use `-trimpath`. `make test` runs `go vet ./...`, `staticcheck ./...`, `govulncheck ./...`, ShellCheck, `shfmt`, and all Go tests in the Go container, then enforces at least 60% aggregate coverage and runs `tests/run_tests.sh` for basic binary checks. `make release` builds stripped, optimized production artifacts for all eight targets, plus the source archive and checksums; it never creates tags or publishes. Local build metadata and the application version come from the Makefile, `release.txt`, and optional `site.txt`; CI releases derive the version from the pushed tag, while beta and development builds use generated identifiers.
+`make build` produces local and cross-platform debug server and CLI binaries under `${TMPDIR:-$HOME/.local/tmp}/apimgr/citylist/go/bin/` for Linux, macOS, Windows, and FreeBSD on amd64 and arm64. These retain symbols and DWARF, disable optimization and inlining, and do not use `-trimpath`. `make test` runs `go vet ./...`, `staticcheck ./...`, `govulncheck ./...`, ShellCheck, `shfmt`, and all Go tests in the Go container, then enforces at least 60% aggregate coverage and runs `tests/run_tests.sh` for basic binary checks. `make release` builds stripped, optimized production artifacts for all eight targets under `${TMPDIR:-$HOME/.local/tmp}/apimgr/citylist/go/release/`, plus the source archive and checksums; it never creates tags or publishes. Local build metadata and the application version come from the Makefile, `release.txt`, and optional `site.txt`; CI releases derive the version from the pushed tag, while beta and development builds use generated identifiers.
 
 `make docker` builds the host-platform image locally without pushing, then runs `tests/check-image.sh` to check the image's bundled tools, startup, and Tor health. CI/CD handles image publishing.
 

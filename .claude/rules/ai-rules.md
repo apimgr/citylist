@@ -12,6 +12,7 @@
 
 ## CRITICAL - ALWAYS DO
 
+- Before every change, inventory the topic's names, synonyms, paths, values, and rules across code, tests, docs, config, examples, CI, and specs; read each hit and account for it after editing.
 - Read the relevant AI.md PART before each task and search for existing patterns.
 - Implement all specified behavior, preserve user changes, and verify the result.
 - Resolve AI.md contradictions in the project issue list for later template correction; do not change AI.md.
@@ -20,7 +21,7 @@
 
 ## Key rules
 
-- PART 0 defines the workflow and safety rules; PART 1 defines project-wide implementation constraints.
+- PART 0 defines the workflow, project-file requirements, TODO hygiene, verification, commit, and push rules; PART 1 defines project-wide implementation constraints.
 - IDEA.md describes product behavior and must yield to AI.md where they conflict.
 - Progress belongs in TODO.AI.md/TODO.md, not loader files or AI.md.
 
