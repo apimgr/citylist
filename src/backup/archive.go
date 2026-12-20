@@ -71,6 +71,34 @@ func ExtractVerified(ctx context.Context, path, password string, limits Limits, 
 	if err != nil {
 		return Manifest{}, err
 	}
+	if manifest.Type == "incremental" {
+		if filepath.Base(manifest.BaseBackup) != manifest.BaseBackup {
+			return Manifest{}, errors.New("incremental base backup name is unsafe")
+		}
+		basePath := filepath.Join(filepath.Dir(path), manifest.BaseBackup)
+		baseManifest, baseFiles, baseChecksum, err := readArchive(ctx, basePath, password, limits)
+		if err != nil {
+			return Manifest{}, fmt.Errorf("read incremental base backup: %w", err)
+		}
+		if baseManifest.Type != "full" || baseChecksum != manifest.BaseSHA256 {
+			return Manifest{}, errors.New("incremental base backup checksum does not match")
+		}
+		for _, deleted := range manifest.Deleted {
+			delete(baseFiles, deleted)
+		}
+		for key, content := range files {
+			baseFiles[key] = content
+		}
+		files = baseFiles
+		manifest.Files = mergedManifestFiles(baseManifest.Files, manifest.Files, manifest.Deleted)
+		manifest.Contents = make([]string, 0, len(manifest.Files))
+		for _, file := range manifest.Files {
+			manifest.Contents = append(manifest.Contents, file.Target+"/"+file.Path)
+		}
+	}
+	if err := verifyCombinedLimits(files, limits); err != nil {
+		return Manifest{}, err
+	}
 	if err := os.MkdirAll(destination, 0700); err != nil {
 		return Manifest{}, fmt.Errorf("create verified extraction directory: %w", err)
 	}
@@ -269,6 +297,9 @@ func verifyManifestContents(manifest Manifest, files map[string][]byte) error {
 	for _, item := range manifest.Files {
 		if item.Target != "config" && item.Target != "database" && item.Target != "data" && item.Target != "tls" {
 			return fmt.Errorf("backup manifest contains an invalid target %q", item.Target)
+		}
+		if item.Target == "database" && item.Path != "server.db" && item.Path != "app_secrets.json" {
+			return fmt.Errorf("backup manifest contains an unexpected database path %q", item.Path)
 		}
 		if item.Path == "" || !filepath.IsLocal(filepath.FromSlash(item.Path)) || filepath.ToSlash(filepath.Clean(item.Path)) != item.Path {
 			return fmt.Errorf("backup manifest contains an unsafe path %q", item.Path)

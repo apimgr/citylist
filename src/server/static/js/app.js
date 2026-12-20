@@ -3,6 +3,39 @@ function citylistPath(path) {
     return `${prefix}/${path.replace(/^\/+/, '')}`;
 }
 
+function syncOfflineVariant(registration) {
+    const theme = [...document.documentElement.classList].find((name) => name.startsWith('theme-'))?.slice(6) || 'dark';
+    const variant = { theme, lang: document.documentElement.lang || navigator.language || 'en', consent: document.cookie.match(/(?:^|;\s*)cookie_consent=([^;]+)/)?.[1] || '' };
+    (registration?.active || navigator.serviceWorker?.controller)?.postMessage({ type: 'CITYLIST_VARIANT', variant });
+}
+
+let buildUpdateDetected = false;
+
+async function citylistFetch(input, options = {}) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 30000);
+    const externalSignal = options.signal;
+    const abortFromExternal = () => controller.abort();
+    if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', abortFromExternal, { once: true });
+    }
+    try {
+        const response = await fetch(input, { ...options, signal: controller.signal });
+        const renderedBuild = document.body.dataset.buildStamp;
+        const responseBuild = response.headers.get('X-Build');
+        if (renderedBuild && responseBuild && renderedBuild !== responseBuild && !buildUpdateDetected) {
+            buildUpdateDetected = true;
+            window.setTimeout(() => showUpdateNotification(null), 0);
+        }
+        return response;
+    } finally {
+        window.clearTimeout(timeout);
+        externalSignal?.removeEventListener('abort', abortFromExternal);
+    }
+}
+window.citylistFetch = citylistFetch;
+
 let clientMessages = {};
 
 async function loadClientTranslations() {
@@ -16,16 +49,12 @@ async function loadClientTranslations() {
     }
     const url = new URL(citylistPath(`/locales/${encodeURIComponent(language)}.json`), window.location.href);
     if (stamp) url.searchParams.set('v', stamp);
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 30000);
     try {
-        const response = await fetch(url, { signal: controller.signal, cache: 'no-cache' });
+        const response = await citylistFetch(url, { cache: 'no-cache' });
         if (!response.ok) return {};
         return (await response.json()).messages || {};
     } catch {
         return {};
-    } finally {
-        window.clearTimeout(timeout);
     }
 }
 
@@ -83,7 +112,14 @@ function getClientTranslations() {
     return clientTranslationsReady;
 }
 
-async function showToast(message, type = 'info', duration = 3000) {
+function configuredToastDuration(type) {
+    const name = type === 'warning' ? 'toast-warning-duration' : 'toast-duration';
+    const seconds = Number.parseInt(document.body.getAttribute(`data-${name}`) || '0', 10);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
+async function showToast(message, type = 'info', duration) {
+    duration ??= configuredToastDuration(type);
     clientMessages = await getClientTranslations();
     let container = document.getElementById('toast-container');
     if (!container) {
@@ -92,6 +128,7 @@ async function showToast(message, type = 'info', duration = 3000) {
         container.setAttribute('aria-label', clientText('pwa.notifications'));
         document.body.appendChild(container);
     }
+    container.classList.add('toast-container');
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}`;
     toast.setAttribute('role', 'alert');
@@ -284,22 +321,22 @@ function formatNumber(num) {
 }
 
 function bindSearchPage() {
-    const searchForm = document.getElementById('searchForm');
+    const searchForm = document.querySelector('[data-js-search-form]');
     if (!searchForm) return;
     const typeSelect = document.getElementById('searchType');
     const queryInput = document.getElementById('query');
     const queryLabel = document.getElementById('queryLabel');
     const queryHint = document.getElementById('queryHint');
-    const cityFilters = document.getElementById('cityFilters');
+    const cityFilters = document.querySelector('[data-js-city-filters]');
     const submitLabel = document.getElementById('searchSubmitLabel');
     const loadingLabel = document.getElementById('loadingLabel');
-    const loading = document.getElementById('loading');
-    const results = document.getElementById('results');
-    const resultsList = document.getElementById('resultsList');
-    const resultCount = document.getElementById('resultCount');
-    const emptyState = document.getElementById('emptyState');
-    const emptyTitle = document.getElementById('emptyStateTitle');
-    const emptyDescription = emptyState.querySelector('.empty-state-description');
+    const loading = document.querySelector('[data-js-loading]');
+    const results = document.querySelector('[data-js-results]');
+    const resultsList = document.querySelector('[data-js-results-list]');
+    const resultCount = document.querySelector('[data-js-result-count]');
+    const emptyState = document.querySelector('[data-js-empty-state]');
+    const emptyTitle = emptyState.querySelector('[data-js-empty-title]');
+    const emptyDescription = emptyState.querySelector('[data-js-empty-description]');
     const setSearchType = () => {
         const isZIP = typeSelect.value === 'zip';
         queryLabel.textContent = isZIP ? searchForm.dataset.zipLabel : searchForm.dataset.cityLabel;
@@ -332,13 +369,13 @@ function bindSearchPage() {
         if (isZIP && !/^\d{5}$/.test(query)) {
             emptyTitle.textContent = searchForm.dataset.zipError;
             emptyDescription.textContent = searchForm.dataset.zipErrorDetail;
-            emptyState.classList.remove('is-hidden');
-            results.classList.add('is-hidden');
+            emptyState.hidden = false;
+            results.hidden = true;
             return;
         }
-        loading.classList.remove('is-hidden');
-        results.classList.add('is-hidden');
-        emptyState.classList.add('is-hidden');
+        loading.hidden = false;
+        results.hidden = true;
+        emptyState.hidden = true;
         try {
             const apiBase = document.querySelector('meta[name="api-base"]')?.content.replace(/\/$/, '') || citylistPath('/api/v1');
             let url;
@@ -348,73 +385,73 @@ function bindSearchPage() {
                 url = `${apiBase}/cities/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(limit)}`;
                 if (country) url += `&country=${encodeURIComponent(country)}`;
             }
-            const response = await fetch(url);
+            const response = await citylistFetch(url);
             const payload = await response.json();
             if (!response.ok || !payload.ok) throw new Error(payload.message || searchForm.dataset.cityErrorDetail);
             if (!isZIP && !Array.isArray(payload.data)) throw new Error(searchForm.dataset.cityErrorDetail);
-            loading.classList.add('is-hidden');
+            loading.hidden = true;
             const data = isZIP ? (payload.data ? [payload.data] : []) : payload.data;
             if (data.length === 0) {
                 emptyTitle.textContent = isZIP ? searchForm.dataset.zipEmpty : searchForm.dataset.cityEmpty;
                 emptyDescription.textContent = searchForm.dataset.cityErrorDetail;
-                emptyState.classList.remove('is-hidden');
+                emptyState.hidden = false;
                 return;
             }
-            results.classList.remove('is-hidden');
+            results.hidden = false;
             clientMessages = await getClientTranslations();
             resultCount.textContent = isZIP ? searchForm.dataset.zipLabel : clientPlural('plurals.cities_found', data.length, { count: data.length });
             resultsList.innerHTML = isZIP ? data.map((record) => `
-                <article class="result-card">
-                    <div class="result-card-header"><h3 class="result-card-title">${escapeHtml(record.city)}</h3><span class="result-card-badge">${escapeHtml(record.state)}</span></div>
-                    <div class="result-card-body">
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(searchForm.dataset.zipLabel)}</span><span class="result-card-stat-value">${escapeHtml(record.zip)}</span></div>
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(searchForm.dataset.latitudeLabel)}</span><span class="result-card-stat-value">${Number(record.lat).toFixed(4)}</span></div>
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(searchForm.dataset.longitudeLabel)}</span><span class="result-card-stat-value">${Number(record.lon).toFixed(4)}</span></div>
-                    </div>
+                <article class="section-card">
+                    <header><h3>${escapeHtml(record.city)}</h3><span class="badge badge-neutral">${escapeHtml(record.state)}</span></header>
+                    <dl class="info-list">
+                        <dt class="info-label">${escapeHtml(searchForm.dataset.zipLabel)}</dt><dd class="info-value">${escapeHtml(record.zip)}</dd>
+                        <dt class="info-label">${escapeHtml(searchForm.dataset.latitudeLabel)}</dt><dd class="info-value">${Number(record.lat).toFixed(4)}</dd>
+                        <dt class="info-label">${escapeHtml(searchForm.dataset.longitudeLabel)}</dt><dd class="info-value">${Number(record.lon).toFixed(4)}</dd>
+                    </dl>
                 </article>`).join('') : data.map((city) => `
-                <div class="result-card">
-                    <div class="result-card-header"><h3 class="result-card-title">${escapeHtml(city.name)}</h3><span class="result-card-badge">${escapeHtml(city.country)}</span></div>
-                    <div class="result-card-body">
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(clientText('results.city_id'))}</span><span class="result-card-stat-value">${city.id}</span></div>
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(clientText('results.latitude'))}</span><span class="result-card-stat-value">${city.coord.lat.toFixed(4)}</span></div>
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(clientText('results.longitude'))}</span><span class="result-card-stat-value">${city.coord.lon.toFixed(4)}</span></div>
-                    </div>
-                </div>`).join('');
+                <article class="section-card">
+                    <header><h3>${escapeHtml(city.name)}</h3><span class="badge badge-neutral">${escapeHtml(city.country)}</span></header>
+                    <dl class="info-list">
+                        <dt class="info-label">${escapeHtml(clientText('results.city_id'))}</dt><dd class="info-value">${city.id}</dd>
+                        <dt class="info-label">${escapeHtml(clientText('results.latitude'))}</dt><dd class="info-value">${city.coord.lat.toFixed(4)}</dd>
+                        <dt class="info-label">${escapeHtml(clientText('results.longitude'))}</dt><dd class="info-value">${city.coord.lon.toFixed(4)}</dd>
+                    </dl>
+                </article>`).join('');
         } catch (error) {
-            loading.classList.add('is-hidden');
+            loading.hidden = true;
             emptyTitle.textContent = isZIP ? searchForm.dataset.zipEmpty : searchForm.dataset.cityError;
             emptyDescription.textContent = error.message || (isZIP ? searchForm.dataset.zipErrorDetail : searchForm.dataset.cityErrorDetail);
-            emptyState.classList.remove('is-hidden');
+            emptyState.hidden = false;
         }
     });
     document.getElementById('query')?.focus();
 }
 
 function bindCoordinatesPage() {
-    const coordForm = document.getElementById('coordForm');
+    const coordForm = document.querySelector('[data-js-coordinates-form]');
     if (!coordForm) return;
-    const useLocationBtn = document.getElementById('useLocation');
-    const locationStatus = document.getElementById('locationStatus');
-    const loading = document.getElementById('loading');
-    const results = document.getElementById('results');
-    const resultsList = document.getElementById('resultsList');
-    const resultCount = document.getElementById('resultCount');
-    const emptyState = document.getElementById('emptyState');
+    const useLocationBtn = document.querySelector('[data-js-use-location]');
+    const locationStatus = document.querySelector('[data-js-location-status]');
+    const loading = document.querySelector('[data-js-loading]');
+    const results = document.querySelector('[data-js-results]');
+    const resultsList = document.querySelector('[data-js-results-list]');
+    const resultCount = document.querySelector('[data-js-result-count]');
+    const emptyState = document.querySelector('[data-js-empty-state]');
     useLocationBtn?.addEventListener('click', async () => {
         clientMessages = await getClientTranslations();
         if (!navigator.geolocation) {
             showToastForKey('coordinates.geolocation_unsupported');
             return;
         }
-        locationStatus.style.display = 'flex';
-        locationStatus.querySelector('.location-status-text').textContent = clientText('coordinates.getting_location');
+        locationStatus.hidden = false;
+        locationStatus.querySelector('[data-js-location-status-text]').textContent = clientText('coordinates.getting_location');
         navigator.geolocation.getCurrentPosition((position) => {
             document.getElementById('lat').value = position.coords.latitude.toFixed(6);
             document.getElementById('lon').value = position.coords.longitude.toFixed(6);
-            locationStatus.querySelector('.location-status-text').textContent = clientText('coordinates.location_found');
-            setTimeout(() => { locationStatus.style.display = 'none'; }, 2000);
+            locationStatus.querySelector('[data-js-location-status-text]').textContent = clientText('coordinates.location_found');
+            setTimeout(() => { locationStatus.hidden = true; }, 2000);
         }, (error) => {
-            locationStatus.style.display = 'none';
+            locationStatus.hidden = true;
             let key = 'coordinates.location_unavailable';
             switch (error.code) {
                 case error.PERMISSION_DENIED: key = 'coordinates.location_denied'; break;
@@ -430,47 +467,48 @@ function bindCoordinatesPage() {
         const longitude = parseFloat(document.getElementById('lon').value);
         const radius = document.getElementById('radius').value;
         const limit = document.getElementById('limit').value;
-        loading.style.display = 'flex';
-        results.style.display = 'none';
-        emptyState.style.display = 'none';
+        loading.hidden = false;
+        results.hidden = true;
+        emptyState.hidden = true;
         try {
             const url = `${citylistPath('/api/v1/cities/nearby')}?lat=${latitude}&lon=${longitude}&radius=${radius}&limit=${limit}`;
-            const response = await fetch(url);
+            const response = await citylistFetch(url);
             const payload = await response.json();
             if (!response.ok || !payload.ok || !Array.isArray(payload.data)) throw new Error(payload.message || clientText('coordinates.location_request_failed'));
-            loading.style.display = 'none';
+            loading.hidden = true;
             if (payload.data.length === 0) {
-                emptyState.style.display = 'flex';
+                emptyState.hidden = false;
                 return;
             }
-            results.style.display = 'block';
+            results.hidden = false;
             clientMessages = await getClientTranslations();
             resultCount.textContent = clientText('coordinates.nearby_result_count').replace('{count}', payload.data.length).replace('{radius}', radius);
-            resultsList.innerHTML = payload.data.map((city, index) => `
-                <div class="result-card ${index === 0 ? 'result-card-featured' : ''}">
-                    <div class="result-card-header"><h3 class="result-card-title">${escapeHtml(city.name)}</h3><span class="result-card-badge">${escapeHtml(city.country)}</span></div>
-                    <div class="result-card-body">
-                        <div class="result-card-stat result-card-stat-highlight"><span class="result-card-stat-label">${escapeHtml(clientText('results.distance'))}</span><span class="result-card-stat-value">${city.distance.toFixed(2)} km</span></div>
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(clientText('results.latitude'))}</span><span class="result-card-stat-value">${city.coord.lat.toFixed(4)}</span></div>
-                        <div class="result-card-stat"><span class="result-card-stat-label">${escapeHtml(clientText('results.longitude'))}</span><span class="result-card-stat-value">${city.coord.lon.toFixed(4)}</span></div>
-                    </div>
-                </div>`).join('');
+            resultsList.innerHTML = payload.data.map((city) => `
+                <article class="section-card">
+                    <header><h3>${escapeHtml(city.name)}</h3><span class="badge badge-neutral">${escapeHtml(city.country)}</span></header>
+                    <dl class="info-list">
+                        <dt class="info-label">${escapeHtml(clientText('results.distance'))}</dt><dd class="info-value">${city.distance.toFixed(2)} km</dd>
+                        <dt class="info-label">${escapeHtml(clientText('results.latitude'))}</dt><dd class="info-value">${city.coord.lat.toFixed(4)}</dd>
+                        <dt class="info-label">${escapeHtml(clientText('results.longitude'))}</dt><dd class="info-value">${city.coord.lon.toFixed(4)}</dd>
+                    </dl>
+                </article>`).join('');
         } catch (error) {
-            loading.style.display = 'none';
+            loading.hidden = true;
             console.error('Search error:', error);
             clientMessages = await getClientTranslations();
-            emptyState.querySelector('.empty-state-title').textContent = clientText('coordinates.search_error');
-            emptyState.querySelector('.empty-state-description').textContent = clientText('coordinates.location_request_failed');
-            emptyState.style.display = 'flex';
+            emptyState.querySelector('[data-js-empty-title]').textContent = clientText('coordinates.search_error');
+            emptyState.querySelector('[data-js-empty-description]').textContent = clientText('coordinates.location_request_failed');
+            emptyState.hidden = false;
         }
     });
 }
 
 async function showUpdateNotification(registration) {
-    if (document.querySelector('.update-banner')) return;
+    if (document.querySelector('[data-js-update-banner]')) return;
     clientMessages = await getClientTranslations();
     const banner = document.createElement('div');
-    banner.className = 'update-banner';
+    banner.className = 'site-banner site-banner-info';
+    banner.dataset.jsUpdateBanner = '';
     banner.setAttribute('role', 'status');
     const label = document.createElement('span');
     const formIsDirty = [...document.forms].some((form) => [...form.elements].some((field) => {
@@ -486,26 +524,27 @@ async function showUpdateNotification(registration) {
     laterButton.className = 'btn btn-secondary';
     laterButton.textContent = clientText('later');
     laterButton.addEventListener('click', () => banner.remove());
-    updateButton.addEventListener('click', () => updateApp(registration));
+    updateButton.addEventListener('click', () => registration ? updateApp(registration) : reloadOnce());
     banner.append(label, updateButton, laterButton);
-    document.body.appendChild(banner);
+    (document.querySelector('[data-js-banner-region]') || document.body).appendChild(banner);
 }
 
 let deferredInstallPrompt;
 
-function isInstalledPWA() {
+function isInstalledApp() {
     return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 }
 
 function hideInstallButton() {
-    document.querySelector('.install-banner')?.remove();
+    document.querySelector('[data-js-install-banner]')?.remove();
 }
 
 async function showInstallButton(manual = false) {
-    if (isInstalledPWA() || document.querySelector('.install-banner')) return;
+    if (isInstalledApp() || document.querySelector('[data-js-install-banner]')) return;
     clientMessages = await getClientTranslations();
     const banner = document.createElement('div');
-    banner.className = 'install-banner';
+    banner.className = 'site-banner site-banner-info';
+    banner.dataset.jsInstallBanner = '';
     banner.setAttribute('role', 'status');
     const label = document.createElement('span');
     label.textContent = manual ? clientText('install_instructions') : clientText('install_app');
@@ -530,7 +569,7 @@ async function showInstallButton(manual = false) {
     closeButton.textContent = clientText('dismiss');
     closeButton.addEventListener('click', hideInstallButton);
     banner.append(closeButton);
-    document.body.appendChild(banner);
+    (document.querySelector('[data-js-banner-region]') || document.body).appendChild(banner);
 }
 
 window.addEventListener('beforeinstallprompt', (event) => {
@@ -564,11 +603,13 @@ function updateApp(registration) {
 }
 
 function bindServiceWorkerUpdates(registration) {
+    syncOfflineVariant(registration);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+        syncOfflineVariant(registration);
         if (updateAccepted) reloadOnce();
     });
     if (registration.waiting && navigator.serviceWorker.controller) {
-        showUpdateNotification(registration);
+        updateApp(registration);
     }
     registration.addEventListener('updatefound', () => {
         const installing = registration.installing;
@@ -579,32 +620,44 @@ function bindServiceWorkerUpdates(registration) {
             }
         });
     });
-    window.setInterval(() => registration.update(), 60 * 60 * 1000);
+    const checkForUpdate = () => registration.update().catch(() => {});
+    checkForUpdate();
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkForUpdate();
+    });
+    window.addEventListener('online', checkForUpdate);
+    window.setInterval(checkForUpdate, 60 * 60 * 1000);
+}
+
+async function removeServiceWorkers() {
+    try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        const scope = new URL(citylistPath('/'), window.location.origin).href;
+        await Promise.all(registrations.filter((registration) => registration.scope === scope).map((registration) => registration.unregister()));
+        const names = await caches.keys();
+        await Promise.all(names.filter((name) => name.startsWith('citylist-')).map((name) => caches.delete(name)));
+    } catch {
+        // Storage may be unavailable; the page remains usable without a worker.
+    }
 }
 
 function bindNavigation() {
     const toggle = document.getElementById('nav-toggle');
     const panel = document.getElementById('nav-panel');
-    const closeControl = panel?.querySelector('.nav-close');
-    const header = document.querySelector('.header');
+    const header = document.querySelector('.site-header');
     const links = header?.querySelector('.nav-links');
-    if (!toggle || !panel || !closeControl || !header || !links) return;
+    if (!toggle || !panel || !header || !links) return;
+    const panelLinks = [...panel.querySelectorAll('a[href]')];
+    if (panelLinks.length === 0) return;
 
     panel.inert = !toggle.checked;
     toggle.addEventListener('change', () => {
         panel.inert = !toggle.checked;
         if (toggle.checked) {
-            closeControl.focus();
+            panelLinks[0].focus();
         } else {
             toggle.focus();
         }
-    });
-
-    closeControl.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        toggle.checked = false;
-        toggle.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
     document.addEventListener('keydown', (event) => {
@@ -661,12 +714,23 @@ document.addEventListener('DOMContentLoaded', () => {
     bindSearchPage();
     bindCoordinatesPage();
     const isIOS = /iPad|iPhone|iPod/.test(window.navigator.userAgent) && !window.navigator.MSStream;
-    if (isIOS && !isInstalledPWA()) showInstallButton(true);
+    if (isIOS && !isInstalledApp()) showInstallButton(true);
     if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-            navigator.serviceWorker.register(citylistPath('/sw.js'))
-                .then(bindServiceWorkerUpdates)
-                .catch((error) => console.log('SW registration failed:', error));
+        window.addEventListener('load', async () => {
+            const workerRequired = document.querySelector('meta[name="service-worker"][content="required"]') !== null;
+            if (!isInstalledApp() && !workerRequired) {
+                await removeServiceWorkers();
+                return;
+            }
+            try {
+                const registration = await navigator.serviceWorker.register(citylistPath('/sw.js'), {
+                    scope: citylistPath('/'),
+                    updateViaCache: 'none',
+                });
+                bindServiceWorkerUpdates(registration);
+            } catch (error) {
+                console.log('SW registration failed:', error);
+            }
         });
     }
 });

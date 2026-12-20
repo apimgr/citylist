@@ -1,5 +1,4 @@
 # gitignore created on 09/23/25 at 07:36
-# Disable reminder in prompt
 ignoredirmessage
 
 # OS generated files
@@ -100,12 +99,17 @@ $RECYCLE.BIN/
 **/*.rewrite.sh
 **/*.refactor.sh
 
-# Go build and coverage output
-binaries/
-releases/
+# Generated site and coverage output
 site/
 .coverage/
 coverage.out
+coverage.html
+
+# Legacy build output from prior Makefile versions
+binaries/
+releases/
+
+# Frontend dependencies
 node_modules/
 
 # Runtime data and local overrides

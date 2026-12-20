@@ -5,8 +5,11 @@ import (
 	"embed"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata"
 
 	"golang.org/x/text/feature/plural"
 	"golang.org/x/text/language"
@@ -48,6 +51,117 @@ var registry = []Language{
 }
 
 var locales = loadLocales()
+
+const defaultServerTimeZone = "America/New_York"
+
+type torRequestContextKey struct{}
+
+// WithTorRequest marks a request accepted over a Tor circuit for UTC display formatting.
+func WithTorRequest(r *http.Request) *http.Request {
+	if r == nil {
+		return nil
+	}
+	return r.WithContext(context.WithValue(r.Context(), torRequestContextKey{}, true))
+}
+
+// FormatTime formats a localized date and time. Tor requests always use UTC;
+// other requests use the explicitly configured TZ or the project default.
+func FormatTime(r *http.Request, value time.Time, lang string) string {
+	return formatInZone(value, lang, "datetime", requestTimeZone(r))
+}
+
+// FormatDate formats a localized date using the request's privacy-safe zone.
+func FormatDate(r *http.Request, value time.Time, lang string) string {
+	return formatInZone(value, lang, "date", requestTimeZone(r))
+}
+
+// FormatClock formats a localized time using the request's privacy-safe zone.
+func FormatClock(r *http.Request, value time.Time, lang string) string {
+	return formatInZone(value, lang, "time", requestTimeZone(r))
+}
+
+// ConfiguredTimeZone returns the configured IANA server zone or its fixed default.
+func ConfiguredTimeZone() string {
+	if zone := strings.TrimSpace(os.Getenv("TZ")); zone != "" {
+		return zone
+	}
+	return defaultServerTimeZone
+}
+
+func requestTimeZone(r *http.Request) string {
+	if isTorRequest(r) {
+		return "UTC"
+	}
+	return ConfiguredTimeZone()
+}
+
+// FormatTimeInZone formats a localized date and time in the explicit IANA zone.
+// An invalid zone falls back to UTC and never uses the host's implicit zone.
+func FormatTimeInZone(value time.Time, lang, zone string) string {
+	return formatInZone(value, lang, "datetime", zone)
+}
+
+func formatInZone(value time.Time, lang, kind, zone string) string {
+	location, err := time.LoadLocation(strings.TrimSpace(zone))
+	if err != nil {
+		location = time.UTC
+	}
+	code := strings.ToLower(strings.TrimSpace(lang))
+	if !IsSupported(code) {
+		code = "en"
+	}
+	layout := localeFormat(code, kind)
+	if layout == "" {
+		layout = localeFormat("en", kind)
+	}
+	formatted := value.In(location).Format(layout)
+	if am := localeFormat(code, "am"); am != "" {
+		formatted = strings.ReplaceAll(formatted, "AM", am)
+	}
+	if pm := localeFormat(code, "pm"); pm != "" {
+		formatted = strings.ReplaceAll(formatted, "PM", pm)
+	}
+	return localizeDigits(formatted, localeFormat(code, "digits"))
+}
+
+func localeFormat(lang, kind string) string {
+	value, ok := lookup(locales[lang].Messages, "format."+kind)
+	if !ok {
+		return ""
+	}
+	formatted, _ := value.(string)
+	return formatted
+}
+
+func localizeDigits(value, digits string) string {
+	if len([]rune(digits)) != 10 {
+		return value
+	}
+	runes := []rune(digits)
+	var builder strings.Builder
+	for _, character := range value {
+		if character >= '0' && character <= '9' {
+			builder.WriteRune(runes[character-'0'])
+		} else {
+			builder.WriteRune(character)
+		}
+	}
+	return builder.String()
+}
+
+func isTorRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if isTor, _ := r.Context().Value(torRequestContextKey{}).(bool); isTor {
+		return true
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Host), "."))
+	if parsed, _, err := strings.Cut(host, ":"); err {
+		host = parsed
+	}
+	return strings.HasSuffix(host, ".onion")
+}
 
 func loadLocales() map[string]locale {
 	loaded := make(map[string]locale, len(registry))

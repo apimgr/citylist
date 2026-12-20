@@ -448,7 +448,7 @@ func TestPersistentSchedulerRestoresAndRecordsTaskState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := restarted.AddScheduledTask("persisted", "@every 1h", true, time.UTC, func() error { return nil }); err != nil {
+	if err := restarted.AddScheduledTask("persisted", "@every 1h", false, time.UTC, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	tasks := restarted.GetTasks()
@@ -472,10 +472,62 @@ func TestPersistentSchedulerRestoresAndRecordsTaskState(t *testing.T) {
 	if err := recovered.AddScheduledTask("persisted", "@every 1h", true, time.UTC, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if tasks := recovered.GetTasks(); len(tasks) != 1 || tasks[0].LastStatus != "failed" || tasks[0].FailCount != 1 {
+	if tasks := recovered.GetTasks(); len(tasks) != 1 || tasks[0].LastStatus != "interrupted" || tasks[0].FailCount != 0 {
 		t.Fatalf("interrupted task recovery = %+v", tasks)
 	}
 	if tasks := recovered.GetTasks(); time.Until(tasks[0].NextRun) > time.Second {
 		t.Fatalf("interrupted task next run = %s, want immediate retry", tasks[0].NextRun)
+	}
+}
+
+func TestPersistentSchedulerLeasePreventsConcurrentRuns(t *testing.T) {
+	store, err := database.OpenSQLite(filepath.Join(schedulerTestDir(t), "lease.db"), database.DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	first, err := NewPersistent(store, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.SetLockOwner("node:first")
+	if err := first.AddScheduledTask("lease_test", "@every 1h", true, time.UTC, func() error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewPersistent(store, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.SetLockOwner("node:second")
+	if err := second.AddScheduledTask("lease_test", "@every 1h", true, time.UTC, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- first.RunNow("lease_test") }()
+	<-started
+	if err := second.RunNow("lease_test"); err == nil {
+		t.Fatal("concurrent scheduler acquired an active lease")
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first scheduler run: %v", err)
+	}
+	var owner sql.NullString
+	if err := store.Read(context.Background(), func(ctx context.Context, reader database.Reader) error {
+		return reader.QueryRowContext(ctx, `SELECT locked_by FROM scheduler_tasks WHERE id = 'lease_test'`).Scan(&owner)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if owner.Valid {
+		t.Fatalf("lease owner after completion = %q, want released", owner.String)
 	}
 }

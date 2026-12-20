@@ -7,6 +7,14 @@
     "version": "1.0.0"
   },
   "messages": {
+    "format": {
+      "date": "02.01.2006",
+      "time": "15:04",
+      "datetime": "02.01.2006 15:04",
+      "am": "AM",
+      "pm": "PM",
+      "digits": "0123456789"
+    },
     "common": {
       "select_language": "Sprache auswählen",
       "search": "Suchen",
@@ -394,6 +402,7 @@
       "mcp_description": "Verbinde einen KI-Assistenten mit den schreibgeschützten Citylist-Werkzeugen."
     },
     "pages": {
+      "operator_content_title": "Weitere Informationen",
       "about": {
         "title": "Über Citylist",
         "lead": "Öffentliche Referenzdaten zu Städten und US-Postleitzahlen.",
@@ -468,7 +477,7 @@
         "trouble_zip_title": "503 ZIP-Datensatz nicht verfügbar",
         "trouble_zip": "Der eingebettete ZIP-Datensatz konnte nicht geladen werden. Versuchen Sie es später erneut; Stadtabfragen können weiterhin verfügbar sein.",
         "custom_content_title": "Zusätzliche Hilfe",
-        "default_content": "### Hinweise zu Citylist-Abfragen\n\nStadtsuchen akzeptieren 2 bis 100 Zeichen und optional einen zweistelligen Ländercode. Suchen nach nahegelegenen Städten akzeptieren Breitengrade von -90 bis 90, Längengrade von -180 bis 180, einen Radius bis 20.000 km und ein Ergebnislimit von 1 bis 100. ZIP-Abfragen verwenden fünfstellige US-Codes. Stadt- und ZIP-Datensätze sind eingebettete Referenzdaten; alle Suchendpunkte sind schreibgeschützt."
+        "default_content": "# Hinweise zu Citylist-Abfragen\n\nStadtsuchen akzeptieren 2 bis 100 Zeichen und optional einen zweistelligen Ländercode. Suchen nach nahegelegenen Städten akzeptieren Breitengrade von -90 bis 90, Längengrade von -180 bis 180, einen Radius bis 20.000 km und ein Ergebnislimit von 1 bis 100. ZIP-Abfragen verwenden fünfstellige US-Codes. Stadt- und ZIP-Datensätze sind eingebettete Referenzdaten; alle Suchendpunkte sind schreibgeschützt."
       },
       "contact": {
         "title": "Kontakt und Meldungen",
@@ -500,6 +509,7 @@
         "security_txt_link": "Maschinenlesbare security.txt",
         "thanks_title": "Danksagungen an Forschende",
         "thanks_lead": "Wir danken den Forschenden, die einer Namensnennung für ihren Beitrag zur Sicherheit von Citylist zugestimmt haben.",
+        "thanks_list_title": "Gewürdigte Forschende",
         "other_reports_title": "Weitere Meldungen",
         "other_reports_description": "Für Verstöße gegen die Nutzungsbedingungen, DMCA-Hinweise und Datenschutzanfragen verwende das Kontaktformular.",
         "other_reports_link": "Kontaktformular öffnen",
@@ -525,6 +535,7 @@
       },
       "privacy": {
         "title": "Datenschutz",
+        "controls_title": "Datenschutzeinstellungen",
         "lead": "Wie Citylist Browser-Einstellungen, Anfragen und Betriebsdaten verarbeitet.",
         "gpc_notice": "Dein Browser hat Global Privacy Control (GPC) gesendet. Diese Anfrage gilt als Widerspruch gegen den Verkauf oder die Weitergabe von Daten und gegen Verhaltensanalysen; Präferenz- und Analyse-Cookies sind deaktiviert.",
         "dnt_notice": "Dein Browser hat Do Not Track (DNT) gesendet. Präferenz- und Analyse-Cookies sowie Verhaltensanalysen sind für diese Anfrage deaktiviert. Dieses Signal ändert deine Einstellung zum Verkauf oder zur Weitergabe von Daten nicht.",
@@ -917,6 +928,13 @@
           "other": "{count} Tage"
         },
         "day_hours": "{days} {hours}"
+      },
+      "degraded_reasons_title": "Gründe für den eingeschränkten Status",
+      "degraded_reasons": {
+        "server_token_invalid": "Das Betreibertoken ist ungültig",
+        "secrets_unreadable": "Die Geheimnisdatei konnte nicht gelesen werden",
+        "config_conflict": "Konfigurationswerte stehen im Konflikt",
+        "config_migration_failed": "Ein Konfigurationswert konnte nicht migriert werden"
       }
     },
     "discovery": {
@@ -963,11 +981,11 @@
         "endpoint_prompt": "Der kanonische Endpunkt für diese Anfrage:",
         "aliases_label": "Aliase:",
         "authentication_title": "Authentifizierung",
-        "authentication_body": "Jede Anfrage benötigt ein Authorization-Bearer-Token. Stellen Sie unter {issue_endpoint} ein Haupttoken aus und erstellen Sie anschließend unter {token_page} für jeden MCP-Client ein eigenes verknüpftes Token. Verknüpfte Tokens können einzeln widerrufen werden. Hinterlegen Sie das Betreiber-Token niemals in einem MCP-Client.",
+        "authentication_body": "Jede Anfrage benötigt ein Authorization-Bearer-Token. Stellen Sie bei Bedarf unter {issue_endpoint} ein Haupttoken aus und erstellen Sie anschließend unter {token_page} für jeden dauerhaft genutzten MCP-Client ein eigenes verknüpftes Token. Verknüpfte Tokens können einzeln widerrufen werden. Betreiber dürfen server.token für eigene MCP-Werkzeuge verwenden; es gewährt vollständigen Betreiberzugriff und darf nicht mit Drittanbieter-Clients geteilt werden.",
         "connect_title": "Client verbinden",
         "connect_intro": "Wählen Sie eine Client-Konfiguration. Verwenden Sie ein verknüpftes Bearer-Token in der Umgebungsvariable MCP_TOKEN.",
         "protocol_headers": "Anfragen enthalten außerdem MCP-Protocol-Version: 2026-07-28, Mcp-Method und die passende Protokollversion in _meta.",
-        "tools_title": "Öffentliche Werkzeuge",
+        "tools_title": "Verfügbare Werkzeuge",
         "tool_column": "Werkzeug",
         "description_column": "Beschreibung",
         "limits_title": "Verhalten und Grenzen",
@@ -976,7 +994,7 @@
         "status_column": "Status",
         "cause_fix_column": "Ursache und Lösung",
         "http_400": "Prüfen Sie den JSON-RPC-Body, die Protokollversion und übereinstimmende method/name-Header.",
-        "http_401": "Senden Sie ein gültiges Bearer-Token des Eigentümers oder Betreibers. Cookies werden ignoriert.",
+        "http_401": "Senden Sie ein gültiges Bearer-Token des Eigentümers, eines verknüpften Tokens oder des Betreibers. Cookies werden ignoriert.",
         "http_403": "Verwenden Sie den Ursprung des Servers oder einen ausdrücklich zugelassenen Ursprung.",
         "http_405": "Verwenden Sie POST. GET und DELETE werden nicht unterstützt.",
         "project_title": "Citylist-Daten",
@@ -1019,6 +1037,8 @@
       }
     },
     "swagger": {
+      "expand_operation": "Operation erweitern",
+      "collapse_operation": "Operation reduzieren",
       "title": "Citylist-API",
       "description": "Öffentliche, schreibgeschützte Referenzdaten zu Städten und ZIP-Codes der Vereinigten Staaten.",
       "success": "Erfolgreiche Antwort",
@@ -1047,7 +1067,9 @@
         "query": "Zu suchender Text.",
         "latitude": "Breitengrad in Dezimalgrad.",
         "longitude": "Längengrad in Dezimalgrad.",
-        "radius": "Suchradius in Kilometern."
+        "radius": "Suchradius in Kilometern.",
+        "filename": "Dateiname der Release-Binärdatei.",
+        "name": "Browserberichtskategorie: csp, nel oder default."
       },
       "endpoints": {
         "api_info": "API-Informationen abrufen.",
@@ -1070,7 +1092,9 @@
         "random": "Zufällige Stadt abrufen.",
         "random_text": "Zufällige Stadt als Text abrufen.",
         "graphql": "Schreibgeschützte GraphQL-Abfrage ausführen.",
-        "generic": "Diesen öffentlichen API-Endpunkt verwenden."
+        "generic": "Diesen öffentlichen API-Endpunkt verwenden.",
+        "cli_binary_download": "CLI-Release-Binärdatei herunterladen.",
+        "server_reports": "Browser-Sicherheits- oder Netzwerkbericht senden."
       }
     },
     "server_cli": {
@@ -1317,7 +1341,8 @@
       "common_yes": "ja",
       "common_no": "nein",
       "error_scheduler_command": "Zeitplaner-Befehl fehlgeschlagen: {error}",
-      "error_migrate_owner_token_suffix": "Owner-Token-Metadaten konnten nicht migriert werden: {error}"
+      "error_migrate_owner_token_suffix": "Owner-Token-Metadaten konnten nicht migriert werden: {error}",
+      "restore_key_material_kept": "Warnung: Das aktive entfernte Schlüsselmaterial wurde beibehalten; mit dem archivierten Schlüssel verschlüsselte Berichte sind möglicherweise erst lesbar, wenn dieser Schlüssel ausdrücklich importiert wird."
     },
     "service": {
       "confirm_uninstall": "Dadurch werden ALLE Daten, Konfigurationen und der Systembenutzer gelöscht. Fortfahren? [j/N]",
@@ -1382,6 +1407,52 @@
         "root_required_for_account": "Zum Erstellen eines Systemdienstkontos sind Root-Rechte erforderlich",
         "user_creation_tool_missing": "Weder useradd noch adduser ist verfügbar",
         "group_creation_tool_missing": "Weder groupadd noch addgroup ist verfügbar"
+      }
+    },
+    "homepage": {
+      "title": "Weltweite Städtedatenbank",
+      "description": "Nutzen Sie umfassende Stadtdaten aus aller Welt. Suchen, filtern und entdecken Sie Städte mit leistungsstarken Geolocation-Funktionen.",
+      "actions": {
+        "search": {
+          "label": "Suche starten"
+        },
+        "api_docs": {
+          "label": "API-Dokumentation ansehen"
+        }
+      },
+      "stats": {
+        "cities": {
+          "label": "Städte",
+          "value": "{count}"
+        },
+        "countries": {
+          "label": "Länder",
+          "value": "{count}"
+        }
+      },
+      "sections": {
+        "features": {
+          "title": "Leistungsstarke Funktionen",
+          "description": "Alles für die Arbeit mit Stadtdaten",
+          "items": {
+            "smart_search": {
+              "label": "Intelligente Suche",
+              "description": "Suchen Sie Städte nach Namen mit sofortigen Ergebnissen."
+            },
+            "geolocation": {
+              "label": "Geolokalisierung",
+              "description": "Finden Sie die nächste Stadt zu beliebigen Koordinaten."
+            },
+            "rest_api": {
+              "label": "REST-API",
+              "description": "Eine schreibgeschützte REST-API mit JSON-Antworten."
+            }
+          }
+        },
+        "quick_start": {
+          "title": "Schnellstart",
+          "description": "Probieren Sie die API mit diesen Beispielen aus"
+        }
       }
     }
   }

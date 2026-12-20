@@ -4,10 +4,16 @@ var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS rate_limits (
 		key TEXT PRIMARY KEY,
 		count INTEGER NOT NULL DEFAULT 1,
+		prev_count INTEGER NOT NULL DEFAULT 0,
 		window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 		updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
+	`CREATE TABLE IF NOT EXISTS server_state (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
 	`CREATE TABLE IF NOT EXISTS audit_log (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -34,7 +40,9 @@ var schemaStatements = []string{
 		last_status TEXT,
 		last_error TEXT,
 		run_count INTEGER NOT NULL DEFAULT 0,
-		fail_count INTEGER NOT NULL DEFAULT 0
+		fail_count INTEGER NOT NULL DEFAULT 0,
+		locked_by TEXT,
+		locked_at INTEGER
 	)`,
 	`CREATE TABLE IF NOT EXISTS scheduler_history (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,6 +76,7 @@ var schemaStatements = []string{
 		owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
 		kind TEXT NOT NULL CHECK (kind IN ('primary', 'linked')),
 		name TEXT,
+		scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('read', 'read-write', 'global')),
 		token_hash TEXT NOT NULL UNIQUE,
 		token_prefix TEXT NOT NULL,
 		token_last4 TEXT NOT NULL,
@@ -102,7 +111,7 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
 	`CREATE TABLE IF NOT EXISTS security_reports (
 		tracking_id VARCHAR(32) PRIMARY KEY,
-		id_window BIGINT NOT NULL DEFAULT 0,
+		id_window BIGINT,
 		severity VARCHAR(16) NOT NULL,
 		component VARCHAR(255) NOT NULL,
 		status VARCHAR(16) NOT NULL DEFAULT 'received',

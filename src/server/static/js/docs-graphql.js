@@ -4,7 +4,7 @@
 
     const endpoint = mount.dataset.endpoint;
     const fetcher = async (params) => {
-        const response = await fetch(endpoint, {
+        const response = await window.citylistFetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(params),

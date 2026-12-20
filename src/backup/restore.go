@@ -14,12 +14,14 @@ import (
 )
 
 type RestoreOptions struct {
-	ConfigDir    string
-	ConfigFile   string
-	DataDir      string
-	DatabasePath string
-	TempDir      string
-	TLSFiles     []string
+	ConfigDir                 string
+	ConfigFile                string
+	DataDir                   string
+	DatabasePath              string
+	AppSecretsFile            string
+	PreserveRemoteKeyMaterial bool
+	TempDir                   string
+	TLSFiles                  []string
 }
 
 func Restore(ctx context.Context, backupPath, password string, options RestoreOptions, limits Limits) (Manifest, error) {
@@ -69,6 +71,9 @@ func Restore(ctx context.Context, backupPath, password string, options RestoreOp
 			return Manifest{}, errors.New("backup manifest is missing server.yml")
 		}
 	}
+	if _, ok := files["database/app_secrets.json"]; !ok {
+		return Manifest{}, errors.New("backup manifest is missing app_secrets.json")
+	}
 	if err := verifyCombinedLimits(files, limits); err != nil {
 		return Manifest{}, err
 	}
@@ -116,13 +121,16 @@ func makeRestorePlan(files map[string][]byte, manifestFiles []ManifestFile, opti
 	}
 	plans := make([]restoreFile, 0, len(files))
 	for key, content := range files {
+		if options.PreserveRemoteKeyMaterial && (key == "database/app_secrets.json" || strings.HasPrefix(key, "config/security/pgp.")) {
+			continue
+		}
 		parts := strings.SplitN(key, "/", 2)
 		if len(parts) != 2 || !filepath.IsLocal(filepath.FromSlash(parts[1])) {
 			return nil, fmt.Errorf("archive contains unsafe destination %q", key)
 		}
 		relative := filepath.FromSlash(parts[1])
 		var target string
-		mode := os.FileMode(0600)
+		mode := os.FileMode(0o600)
 		switch parts[0] {
 		case "config":
 			if relative == "server.yml" {
@@ -131,14 +139,22 @@ func makeRestorePlan(files map[string][]byte, manifestFiles []ManifestFile, opti
 				target = filepath.Join(options.ConfigDir, relative)
 			}
 		case "database":
-			if relative != "server.db" {
+			switch relative {
+			case "app_secrets.json":
+				if options.AppSecretsFile == "" {
+					return nil, errors.New("backup contains app_secrets.json but no restore destination is configured")
+				}
+				target = options.AppSecretsFile
+				mode = 0o600
+			case "server.db":
+				if options.DatabasePath == "" {
+					return nil, errors.New("backup contains server.db but no restore database destination is configured")
+				}
+				target = options.DatabasePath
+				mode = 0o600
+			default:
 				return nil, fmt.Errorf("archive contains unexpected database path %q", relative)
 			}
-			if options.DatabasePath == "" {
-				return nil, errors.New("backup contains server.db but no restore database destination is configured")
-			}
-			target = options.DatabasePath
-			mode = 0600
 		case "data":
 			target = filepath.Join(options.DataDir, relative)
 		case "tls":
@@ -162,7 +178,7 @@ func makeRestorePlan(files map[string][]byte, manifestFiles []ManifestFile, opti
 					return nil, fmt.Errorf("archive contains unexpected external TLS file %q", relative)
 				}
 				target = filepath.Join(options.ConfigDir, "ssl", destination)
-				mode = 0600
+				mode = 0o600
 			} else if !allowedTLS[filepath.Clean(absolute)] {
 				return nil, fmt.Errorf("TLS restore destination %q is not allowed by the current configuration", manifestPath)
 			} else {
@@ -232,7 +248,7 @@ func rewriteExternalTLSConfig(files map[string][]byte, manifestFiles []ManifestF
 }
 
 func applyRestorePlan(ctx context.Context, plans []restoreFile, temporaryRoot string) (retErr error) {
-	if err := os.MkdirAll(temporaryRoot, 0700); err != nil {
+	if err := os.MkdirAll(temporaryRoot, 0o700); err != nil {
 		return err
 	}
 	stage, err := os.MkdirTemp(temporaryRoot, ".citylist-restore-*")
@@ -244,7 +260,7 @@ func applyRestorePlan(ctx context.Context, plans []restoreFile, temporaryRoot st
 			retErr = errors.Join(retErr, fmt.Errorf("remove restore staging directory: %w", cleanupErr))
 		}
 	}()
-	if err := os.Chmod(stage, 0700); err != nil {
+	if err := os.Chmod(stage, 0o700); err != nil {
 		return err
 	}
 	originals := make([]originalFile, 0, len(plans))
@@ -261,7 +277,7 @@ func applyRestorePlan(ctx context.Context, plans []restoreFile, temporaryRoot st
 			entry.existed = true
 			entry.mode = info.Mode().Perm()
 			entry.backup = filepath.Join(stage, fmt.Sprintf("original-%08d", index))
-			if err := copyFile(plan.path, entry.backup, 0600); err != nil {
+			if err := copyFile(plan.path, entry.backup, 0o600); err != nil {
 				return fmt.Errorf("stage original %q: %w", plan.path, err)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -275,7 +291,7 @@ func applyRestorePlan(ctx context.Context, plans []restoreFile, temporaryRoot st
 			return errors.Join(ctx.Err(), rollback(originals[:index]))
 		default:
 		}
-		if err := os.MkdirAll(filepath.Dir(plan.path), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(plan.path), 0o700); err != nil {
 			return errors.Join(fmt.Errorf("create restore destination directory: %w", err), rollback(originals[:index]))
 		}
 		if err := writeAtomic(plan.path, plan.content, plan.mode); err != nil {

@@ -47,6 +47,7 @@ func TestOwnerTokenIssueListAndLinkedTokenLifecycle(t *testing.T) {
 	var linked struct {
 		Data struct {
 			ID    string `json:"id"`
+			Scope string `json:"scope"`
 			Token string `json:"linked_token"`
 		} `json:"data"`
 	}
@@ -54,7 +55,7 @@ func TestOwnerTokenIssueListAndLinkedTokenLifecycle(t *testing.T) {
 		t.Fatalf("decode linked token response: %v", err)
 	}
 	linkedID, err := uuid.Parse(linked.Data.ID)
-	if err != nil || linkedID.Version() != 7 || !validOwnerToken(linked.Data.Token) {
+	if err != nil || linkedID.Version() != 7 || linked.Data.Scope != "read-write" || !validOwnerToken(linked.Data.Token) {
 		t.Fatalf("invalid linked token response: %+v", linked.Data)
 	}
 
@@ -84,6 +85,128 @@ func TestOwnerTokenIssueListAndLinkedTokenLifecycle(t *testing.T) {
 	}
 	if _, _, ok := s.ResolveBearerOwner(httptest.NewRequest(http.MethodGet, "/", nil)); ok {
 		t.Fatal("request without a bearer token resolved an owner")
+	}
+}
+
+func TestReadScopeBlocksTokenManagementAndAllowsReadOnlyMCP(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	s := testServerWithConfig(t, cfg)
+	ownerID, _, err := s.issuePrimary(context.Background())
+	if err != nil {
+		t.Fatalf("issue primary owner token: %v", err)
+	}
+	_, readToken, err := s.createLinkedToken(context.Background(), ownerID, "read-client", "read", sql.NullInt64{})
+	if err != nil {
+		t.Fatalf("issue read token: %v", err)
+	}
+	_, writeToken, err := s.createLinkedToken(context.Background(), ownerID, "write-client", "read-write", sql.NullInt64{})
+	if err != nil {
+		t.Fatalf("issue read-write token: %v", err)
+	}
+
+	for _, token := range []string{readToken, writeToken} {
+		management := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/tokens", nil)
+		management.Header.Set("Authorization", "Bearer "+token)
+		managementResponse := httptest.NewRecorder()
+		s.Router().ServeHTTP(managementResponse, management)
+		if managementResponse.Code != http.StatusForbidden || managementResponse.Header().Get("WWW-Authenticate") != `Bearer error="insufficient_scope"` {
+			t.Fatalf("linked token management = %d, challenge=%q, body=%s", managementResponse.Code, managementResponse.Header().Get("WWW-Authenticate"), managementResponse.Body.String())
+		}
+	}
+	writeRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences/tokens", strings.NewReader("name=another"))
+	writeRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	writeRequest.Header.Set("Authorization", "Bearer "+readToken)
+	writeResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(writeResponse, writeRequest)
+	if writeResponse.Code != http.StatusForbidden || writeResponse.Header().Get("WWW-Authenticate") != `Bearer error="insufficient_scope"` {
+		t.Fatalf("read token mutation = %d, challenge=%q, body=%s", writeResponse.Code, writeResponse.Header().Get("WWW-Authenticate"), writeResponse.Body.String())
+	}
+	for _, authorization := range []string{"", "Bearer own_00000000000000000000000000000000"} {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/tokens", nil)
+		if authorization != "" {
+			request.Header.Set("Authorization", authorization)
+		}
+		response := httptest.NewRecorder()
+		s.Router().ServeHTTP(response, request)
+		if response.Code != http.StatusUnauthorized || response.Header().Get("WWW-Authenticate") != `Bearer realm="citylist"` {
+			t.Fatalf("missing/invalid token management = %d, challenge=%q, body=%s", response.Code, response.Header().Get("WWW-Authenticate"), response.Body.String())
+		}
+	}
+
+	for _, call := range []struct {
+		method  string
+		name    string
+		params  string
+	}{
+		{method: "tools/list"},
+		{method: "tools/call", name: "city_count", params: `,"params":{"name":"city_count","arguments":{}}`},
+	} {
+		message := `{"jsonrpc":"2.0","id":1,"method":"` + call.method + `","_meta":{"io.modelcontextprotocol/protocolVersion":"` + supportedMCPVersion + `"}` + call.params + `}`
+		request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(message))
+		request.Header.Set("Accept", "application/json, text/event-stream")
+		request.Header.Set("Authorization", "Bearer "+readToken)
+		request.Header.Set("MCP-Protocol-Version", supportedMCPVersion)
+		request.Header.Set("Mcp-Method", call.method)
+		if call.name != "" {
+			request.Header.Set("Mcp-Name", call.name)
+		}
+		response := httptest.NewRecorder()
+		s.Router().ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read-scope MCP %s = %d: %s", call.method, response.Code, response.Body.String())
+		}
+	}
+
+	if mcpScopeAllowsTool("read", mcpTool{Annotations: map[string]bool{"readOnlyHint": true}}) != true || mcpScopeAllowsTool("read", mcpTool{Annotations: map[string]bool{"readOnlyHint": false}}) || !mcpScopeAllowsTool("read-write", mcpTool{}) {
+		t.Fatal("MCP tool scope policy does not distinguish read-only tools")
+	}
+}
+
+func TestOperatorTokenManagesSystemOwnerLinkedTokens(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	s := testServerWithConfig(t, cfg)
+
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/tokens", nil)
+	listRequest.Header.Set("Authorization", "Bearer "+cfg.Server.Token)
+	listResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(listResponse, listRequest)
+	if listResponse.Code != http.StatusOK {
+		t.Fatalf("operator token list = %d: %s", listResponse.Code, listResponse.Body.String())
+	}
+	var listed struct {
+		Data struct {
+			Primary struct {
+				ID         *string `json:"id"`
+				TokenMasked string `json:"token_masked"`
+				CreatedAt  *string `json:"created_at"`
+			} `json:"primary"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(listResponse.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode operator token list: %v", err)
+	}
+	if listed.Data.Primary.ID != nil || listed.Data.Primary.CreatedAt != nil || !strings.HasPrefix(listed.Data.Primary.TokenMasked, "adm_") {
+		t.Fatalf("operator token metadata = id %v, created_at %v, masked %q", listed.Data.Primary.ID, listed.Data.Primary.CreatedAt, listed.Data.Primary.TokenMasked)
+	}
+
+	createRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences/tokens", strings.NewReader("name=system-automation&scope=read"))
+	createRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	createRequest.Header.Set("Authorization", "Bearer "+cfg.Server.Token)
+	createResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(createResponse, createRequest)
+	if createResponse.Code != http.StatusCreated {
+		t.Fatalf("operator token create = %d: %s", createResponse.Code, createResponse.Body.String())
+	}
+
+	primaryAction := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences/tokens/primary/rotate", nil)
+	primaryAction.Header.Set("Authorization", "Bearer "+cfg.Server.Token)
+	primaryResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(primaryResponse, primaryAction)
+	if primaryResponse.Code != http.StatusForbidden || primaryResponse.Header().Get("WWW-Authenticate") != `Bearer error="insufficient_scope"` {
+		t.Fatalf("operator primary rotation = %d, challenge=%q", primaryResponse.Code, primaryResponse.Header().Get("WWW-Authenticate"))
 	}
 }
 
@@ -135,7 +258,7 @@ func TestOwnerTokenBrowserPageIssueRevealAndForget(t *testing.T) {
 			csrfCookie = cookie
 		}
 	}
-	if csrfCookie == nil || !verifyCSRFToken(mustProjectSecret(t, s, "csrf_token_secret"), csrfCookie.Value) {
+	if csrfCookie == nil || !verifyCSRFToken(mustProjectSecret(t, s, "csrf_token_secret"), "", csrfCookie.Value) {
 		t.Fatal("token page did not issue a valid CSRF cookie")
 	}
 
@@ -178,6 +301,11 @@ func TestOwnerTokenBrowserPageIssueRevealAndForget(t *testing.T) {
 	ownedPage := doRequestWithCookies(t, s, http.MethodGet, "/server/preferences/tokens", nil, csrfCookie, ownerCookie, tokenViewCookie)
 	if ownedPage.Code != http.StatusOK || !strings.Contains(ownedPage.Body.String(), "Primary token") || !strings.Contains(ownedPage.Body.String(), ownerCookie.Value) || !strings.Contains(ownedPage.Body.String(), "Shown once") {
 		t.Fatalf("owned token page did not show the one-use token: %d %s", ownedPage.Code, ownedPage.Body.String())
+	}
+	for _, cookie := range ownedPage.Result().Cookies() {
+		if cookie.Name == csrfCookieName {
+			csrfCookie = cookie
+		}
 	}
 	revealed := postForm("/server/preferences/token/reveal", url.Values{}, ownerCookie)
 	if revealed.Code != http.StatusSeeOther || strings.Contains(revealed.Body.String(), ownerCookie.Value) {

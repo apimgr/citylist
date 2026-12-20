@@ -84,6 +84,36 @@ func TestTorBackendIsDedicatedLoopbackAndUsesRandomRange(t *testing.T) {
 	}
 }
 
+func TestResetRuntimeKeepsBackendListenerAvailable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	listener, port, err := bindBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	manager := &Manager{
+		ctx:         ctx,
+		listener:    listener,
+		backendPort: port,
+		snapshot:    Snapshot{BackendPort: port, Running: true, Status: statusHealthy},
+	}
+
+	manager.resetRuntime()
+
+	if manager.Listener() != listener {
+		t.Fatal("Tor restart replaced the listener already serving the backend")
+	}
+	if manager.BackendPort() != port || manager.Snapshot().BackendPort != port {
+		t.Fatalf("Tor restart changed backend port: manager=%d snapshot=%d want=%d", manager.BackendPort(), manager.Snapshot().BackendPort, port)
+	}
+	connection, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("backend listener stopped accepting connections during Tor restart: %v", err)
+	}
+	_ = connection.Close()
+}
+
 func TestEnforcePrivateFixesModesAndChecksWriteAccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows uses inherited ACLs")

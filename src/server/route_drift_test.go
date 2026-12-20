@@ -114,7 +114,7 @@ func TestRouteInventoryDrift(t *testing.T) {
 		}
 	}
 
-	openAPI := openAPIPaths(srv.router, "/api/v1", "en")
+	openAPI := openAPIPaths(srv.router, "/api/v1", "en", srv.cfg.CLI.BinaryDownload.RequireAuth)
 	openAPIRoutes := make(map[string]struct{})
 	for route, rawOperations := range openAPI {
 		operations, ok := rawOperations.(map[string]interface{})

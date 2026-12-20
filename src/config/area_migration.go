@@ -104,8 +104,13 @@ func migrateAreaConfigWithPrecedence(path string, savedValuesWin bool) {
 		delete(root, "data")
 		changed = true
 	}
+	if cli, exists := root["cli"]; exists {
+		area("maintenance.yml")["cli"] = cli
+		delete(root, "cli")
+		changed = true
+	}
 	for key, value := range root {
-		if key == "server" || key == "web" || key == "tor" || key == "data" {
+		if key == "server" || key == "web" || key == "tor" || key == "data" || key == "cli" {
 			continue
 		}
 		area("app.yml")[key] = value

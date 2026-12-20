@@ -1,171 +1,55 @@
 <!DOCTYPE html>
 <html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="base-url" content="{{.BaseURL}}">
-    <title>{{t .Lang "home.title"}}</title>
-    <meta name="description" content="{{tf .Lang "home.description" (dict "cities" .TotalCities "countries" .TotalCountries)}}">
-    <meta name="theme-color" content="#6366f1">
-    <link rel="manifest" href="{{.BaseURL}}/manifest.json">
-    <link rel="stylesheet" href="{{asset (printf "%s/static/css/common.css" .BaseURL)}}">
-    <link rel="stylesheet" href="{{asset (printf "%s/static/css/components.css" .BaseURL)}}">
-  {{if .HasAccent}}<link rel="stylesheet" href="{{asset (printf "%s/static/css/accent.css" .BaseURL)}}">{{end}}
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="base-url" content="{{.BaseURL}}">
+  <title>{{.Title}}</title>
+  <meta name="description" content="{{.Homepage.Description}}">
+  <meta name="theme-color" content="#6366f1">
+  <link rel="manifest" href="{{.BaseURL}}/manifest.json">
+  <link rel="stylesheet" href="{{asset (printf "%s/static/css/common.css" .BaseURL)}}">
+  {{if .RuntimeCSSURL}}<link rel="stylesheet" href="{{.RuntimeCSSURL}}">{{end}}
+  <link rel="stylesheet" href="{{asset (printf "%s/static/css/components.css" .BaseURL)}}">
 </head>
 <body>
-  <a class="skip-link" href="#main-content">{{t .Lang "common.skip_main"}}</a>
-  <a class="skip-link" href="#navigation">{{t .Lang "common.skip_navigation"}}</a>
-  {{.SiteBanners}}
-  <input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-label="{{t .Lang "nav.toggle"}}">
-  <header class="header">
-    <a href="{{.BaseURL}}/" class="nav-brand"><picture><source media="(max-width: 640px)" srcset="{{.LogoURL}}?size=50"><img src="{{.LogoURL}}?size=200" alt="{{.BrandTitle}}"></picture>{{.BrandTitle}}</a>
-    <nav id="navigation" class="nav-links" aria-label="{{t .Lang "nav.main"}}">
-      <a href="{{.BaseURL}}/" class="nav-link active" aria-current="page">{{t .Lang "common.home"}}</a>
-      <a href="{{.BaseURL}}/search" class="nav-link">{{t .Lang "common.search"}}</a>
-      <a href="{{.BaseURL}}/coordinates" class="nav-link">{{t .Lang "coordinates.title"}}</a>
-    </nav>
-    <label for="nav-toggle" class="nav-toggle" aria-hidden="true">☰</label>
-    <div class="header-actions">
-      <a class="nav-link" href="{{.BaseURL}}/server/preferences">{{t .Lang "common.preferences"}}</a>
-      <form class="theme-toggle-form" action="{{.BaseURL}}/server/preferences" method="post">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <input type="hidden" name="redirect" value="{{.ReturnTo}}">
-        <input type="hidden" name="theme" value="{{.NextTheme}}">
-        <button class="btn btn-ghost" type="submit" aria-label="{{t .Lang "common.theme_toggle"}}">{{t .Lang "common.theme_toggle"}}</button>
-      </form>
-    </div>
-  </header>
-<main id="main-content" class="container container-lg">
-        <!-- Hero Section -->
-        <section class="hero">
-                <div class="hero-content">
-                    <div class="hero-badge">
-                        <span class="hero-badge-dot"></span>
-                        <span>{{t .Lang "home.hero_badge"}}</span>
-                    </div>
-                    <h1 class="hero-title">
-                        {{t .Lang "home.hero_title"}}
-                    </h1>
-                    <p class="hero-description">
-                        {{t .Lang "home.hero_description"}}
-                    </p>
-                    <div class="hero-actions">
-                        <a href="{{.BaseURL}}/search" class="btn btn-primary btn-lg">
-                            {{t .Lang "home.start_searching"}}
-                        </a>
-                        <a href="{{.BaseURL}}/server/docs/swagger" class="btn btn-secondary btn-lg">
-                            {{t .Lang "home.view_api_docs"}}
-                        </a>
-                    </div>
-                    <div class="hero-stats">
-                        <div class="hero-stat">
-                            <div class="hero-stat-value">{{.TotalCities}}</div>
-                            <div class="hero-stat-label">{{t .Lang "home.cities"}}</div>
-                        </div>
-                        <div class="hero-stat">
-                            <div class="hero-stat-value">{{.TotalCountries}}</div>
-                            <div class="hero-stat-label">{{t .Lang "home.countries"}}</div>
-                        </div>
-                        <div class="hero-stat">
-                            <div class="hero-stat-value">100%</div>
-                            <div class="hero-stat-label">{{t .Lang "home.free_open"}}</div>
-                        </div>
-                    </div>
-                </div>
-        </section>
-
-        <!-- Features Section -->
-        <section class="features">
-                <div class="section-header">
-                        <h2 class="section-title">{{t .Lang "home.features"}}</h2>
-                        <p class="section-description">{{t .Lang "home.features_description"}}</p>
-                </div>
-                <div class="features-grid">
-                    <a href="{{.BaseURL}}/search" class="feature-card">
-                        <div class="feature-icon">🔍</div>
-                        <h3 class="feature-title">{{t .Lang "home.smart_search"}}</h3>
-                        <p class="feature-description">{{t .Lang "home.smart_search_description"}}</p>
-                    </a>
-                    <a href="{{.BaseURL}}/coordinates" class="feature-card">
-                        <div class="feature-icon">📍</div>
-                        <h3 class="feature-title">{{t .Lang "home.geolocation"}}</h3>
-                        <p class="feature-description">{{t .Lang "home.geolocation_description"}}</p>
-                    </a>
-                    <a href="{{.BaseURL}}/server/docs/swagger" class="feature-card">
-                        <div class="feature-icon">⚡</div>
-                        <h3 class="feature-title">{{t .Lang "home.rest_api"}}</h3>
-                        <p class="feature-description">{{t .Lang "home.rest_api_description"}}</p>
-                    </a>
-                </div>
-        </section>
-
-        <!-- API Preview Section -->
-        <section class="search-section">
-                <div class="section-header">
-                        <h2 class="section-title">{{t .Lang "home.quick_start"}}</h2>
-                        <p class="section-description">{{t .Lang "home.quick_start_description"}}</p>
-                </div>
-
-                <div class="code-block">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "home.search_cities"}}</span>
-                        <button class="code-copy" data-copy="true">{{t .Lang "common.copy"}}</button>
-                    </div>
-                    <div class="code-content">
-                        <pre>curl "{{.APIBase}}/cities/search?q=London"</pre>
-                    </div>
-                </div>
-
-                <div class="code-block">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "home.find_nearest_city"}}</span>
-                        <button class="code-copy" data-copy="true">{{t .Lang "common.copy"}}</button>
-                    </div>
-                    <div class="code-content">
-                        <pre>curl "{{.APIBase}}/cities/coordinates?lat=51.5074&lon=-0.1278"</pre>
-                    </div>
-                </div>
-
-                <div class="code-block">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "home.cities_by_country"}}</span>
-                        <button class="code-copy" data-copy="true">{{t .Lang "common.copy"}}</button>
-                    </div>
-                    <div class="code-content">
-                        <pre>curl "{{.APIBase}}/cities/country/US"</pre>
-                    </div>
-                </div>
-        </section>
-    </main>
-  <nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main"}}">
-    <label for="nav-toggle" class="nav-close" role="button" tabindex="0" aria-label="{{t .Lang "nav.close"}}">✕</label>
-      <a href="{{.BaseURL}}/" class="nav-link active" aria-current="page">{{t .Lang "common.home"}}</a>
-      <a href="{{.BaseURL}}/search" class="nav-link">{{t .Lang "common.search"}}</a>
-      <a href="{{.BaseURL}}/coordinates" class="nav-link">{{t .Lang "coordinates.title"}}</a>
-  </nav>
-  <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>
-
-    <!-- Footer -->
-    <footer class="footer">
-        <div class="footer-content">
-            <div class="footer-brand">
-                <div class="footer-logo">🌍</div>
-                <span class="footer-text">{{t .Lang "footer.brand"}}</span>
-            </div>
-            <div class="footer-links">
-                <a href="{{.BaseURL}}/server/about" class="footer-link">{{t .Lang "nav.about"}}</a>
-                <a href="{{.BaseURL}}/server/help" class="footer-link">{{t .Lang "nav.help"}}</a>
-                <a href="{{.BaseURL}}/server/docs/swagger" class="footer-link">{{t .Lang "common.api_docs"}}</a>
-                <a href="{{.BaseURL}}/server/privacy" class="footer-link">{{t .Lang "nav.privacy"}}</a>
-                <a href="{{.BaseURL}}/server/terms" class="footer-link">{{t .Lang "nav.terms"}}</a>
-                <a href="{{.BaseURL}}/server/preferences" class="footer-link">{{t .Lang "common.preferences"}}</a>
-                <a href="{{.BaseURL}}/server/preferences#language" class="footer-link" lang="{{.Lang}}">{{.LanguageName}}</a>
-                <a href="https://github.com/apimgr/citylist" class="footer-link">{{t .Lang "footer.github"}}</a>
-            </div>
-        </div>
-    </footer>
-    <script src="{{asset (printf "%s/static/js/app.js" .BaseURL)}}" defer></script>
-    {{.ConsentBanner}}
+<main id="main-content" class="site-main page-home">
+  <div class="container stack">
+    <header class="page-header page-header--hero text-center stack">
+      <h1 class="page-title">{{.Homepage.Title}}</h1>
+      <p class="page-lead">{{.Homepage.Description}}</p>
+      <div class="cluster">
+        {{range .Homepage.Actions}}
+        <a class="btn {{if .Primary}}btn-primary{{else}}btn-secondary{{end}} btn-lg" href="{{.URL}}">{{.Label}}</a>
+        {{end}}
+      </div>
+    </header>
+    <dl class="stats-grid grid">
+      {{range .Homepage.Stats}}
+      <div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Value}}</dd></div>
+      {{end}}
+    </dl>
+    {{range .Homepage.Sections}}
+    {{$sectionID := .ID}}
+    <section class="stack" id="homepage-section-{{.ID}}" aria-labelledby="homepage-section-title-{{.ID}}">
+      <h2 class="text-center" id="homepage-section-title-{{.ID}}">{{.Title}}</h2>
+      <p class="text-muted text-center">{{.Description}}</p>
+      {{if .Items}}
+      <ul class="hub-list grid">
+        {{range .Items}}
+        <li class="hub-item"><a class="hub-link" id="homepage-item-{{$sectionID}}-{{.ID}}" href="{{.URL}}"><span class="hub-title">{{.Label}}</span><span class="hub-desc">{{.Description}}</span></a></li>
+        {{end}}
+      </ul>
+      {{end}}
+      {{range .Commands}}
+      <div class="code-block">
+        <div class="code-header"><span class="code-lang">{{.Lang}}</span><button class="copy-btn" type="button" data-copy="true">{{t $.Lang "common.copy"}}</button></div>
+        <div class="code-content"><pre>{{.Command}}</pre></div>
+      </div>
+      {{end}}
+    </section>
+    {{end}}
+  </div>
+</main>
 </body>
 </html>
-{{define "theme-form"}}<form class="theme-toggle-form" action="{{.BaseURL}}/server/preferences" method="post"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="theme" value="{{.NextTheme}}"><button class="btn btn-ghost" type="submit" aria-label="{{t .Lang "common.theme"}}">{{t .Lang "common.theme_toggle"}}</button></form>{{end}}

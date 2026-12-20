@@ -7,6 +7,14 @@
     "version": "1.0.0"
   },
   "messages": {
+    "format": {
+      "date": "02/01/2006",
+      "time": "15:04",
+      "datetime": "02/01/2006 15:04",
+      "am": "a. m.",
+      "pm": "p. m.",
+      "digits": "0123456789"
+    },
     "common": {
       "select_language": "Seleccionar idioma",
       "search": "Buscar",
@@ -394,6 +402,7 @@
       "mcp_description": "Conecta un asistente de IA con las herramientas de solo lectura de Citylist."
     },
     "pages": {
+      "operator_content_title": "Información adicional",
       "about": {
         "title": "Acerca de",
         "lead": "Datos públicos de referencia sobre ciudades y códigos postales de Estados Unidos.",
@@ -468,7 +477,7 @@
         "trouble_zip_title": "503 Conjunto de datos ZIP no disponible",
         "trouble_zip": "No se pudo cargar el conjunto de datos ZIP integrado. Vuelve a intentarlo más tarde; las consultas de ciudades podrían seguir disponibles.",
         "custom_content_title": "Ayuda adicional",
-        "default_content": "### Notas sobre las consultas de Citylist\n\nLas búsquedas de ciudades aceptan entre 2 y 100 caracteres y un código de país opcional de dos letras. Las consultas de ciudades cercanas aceptan latitud de -90 a 90, longitud de -180 a 180, un radio de hasta 20 000 km y un límite de resultados de 1 a 100. Las consultas ZIP usan códigos de cinco dígitos de Estados Unidos. Los registros de ciudades y ZIP son datos de referencia integrados; todos los endpoints de consulta son de solo lectura."
+        "default_content": "# Notas sobre las consultas de Citylist\n\nLas búsquedas de ciudades aceptan entre 2 y 100 caracteres y un código de país opcional de dos letras. Las consultas de ciudades cercanas aceptan latitud de -90 a 90, longitud de -180 a 180, un radio de hasta 20 000 km y un límite de resultados de 1 a 100. Las consultas ZIP usan códigos de cinco dígitos de Estados Unidos. Los registros de ciudades y ZIP son datos de referencia integrados; todos los endpoints de consulta son de solo lectura."
       },
       "contact": {
         "title": "Contacto e informes",
@@ -500,6 +509,7 @@
         "security_txt_link": "security.txt legible por máquinas",
         "thanks_title": "Agradecimientos a investigadores",
         "thanks_lead": "Agradecemos a los investigadores que aceptaron recibir reconocimiento por ayudar a mejorar la seguridad de Citylist.",
+        "thanks_list_title": "Investigadores reconocidos",
         "other_reports_title": "Otros informes",
         "other_reports_description": "Para informar sobre incumplimientos de los términos, avisos DMCA o solicitudes de privacidad, usa el formulario de contacto.",
         "other_reports_link": "Abrir el formulario de contacto",
@@ -525,6 +535,7 @@
       },
       "privacy": {
         "title": "Privacidad",
+        "controls_title": "Controles de privacidad",
         "lead": "Cómo Citylist trata las preferencias del navegador, las solicitudes y los datos operativos.",
         "gpc_notice": "Tu navegador envió la señal Global Privacy Control (GPC). Esta solicitud se trata como una exclusión de la venta o el intercambio de datos y del análisis conductual; las cookies de preferencias y análisis están desactivadas.",
         "dnt_notice": "Tu navegador envió la señal Do Not Track (DNT). Las cookies de preferencias y análisis y el análisis conductual están desactivados para esta solicitud. Esta señal no cambia tus preferencias sobre la venta o el intercambio de datos.",
@@ -917,6 +928,13 @@
           "other": "{count} días"
         },
         "day_hours": "{days} {hours}"
+      },
+      "degraded_reasons_title": "Motivos del estado degradado",
+      "degraded_reasons": {
+        "server_token_invalid": "El token del operador no es válido",
+        "secrets_unreadable": "No se pudo leer el archivo de secretos",
+        "config_conflict": "Hay valores de configuración en conflicto",
+        "config_migration_failed": "No se pudo migrar un valor de configuración"
       }
     },
     "discovery": {
@@ -963,11 +981,11 @@
         "endpoint_prompt": "El punto de conexión canónico para esta solicitud:",
         "aliases_label": "Alias:",
         "authentication_title": "Autenticación",
-        "authentication_body": "Cada solicitud necesita un token Authorization Bearer. Emite un token principal en {issue_endpoint} y crea un token vinculado independiente para cada cliente MCP en {token_page}. Los tokens vinculados se pueden revocar por separado. Nunca incluyas el token del operador en un cliente MCP.",
+        "authentication_body": "Cada solicitud necesita un token Authorization Bearer. Si hace falta, emite un token principal en {issue_endpoint} y crea un token vinculado independiente para cada cliente MCP de uso permanente en {token_page}. Los tokens vinculados se pueden revocar por separado. El operador puede usar server.token en sus propias herramientas MCP; concede acceso completo de operador y no debe compartirse con clientes de terceros.",
         "connect_title": "Conectar un cliente",
         "connect_intro": "Elige una configuración de cliente. Usa un token Bearer vinculado en la variable de entorno MCP_TOKEN.",
         "protocol_headers": "Las solicitudes también incluyen MCP-Protocol-Version: 2026-07-28, Mcp-Method y la versión de protocolo correspondiente en _meta.",
-        "tools_title": "Herramientas públicas",
+        "tools_title": "Herramientas disponibles",
         "tool_column": "Herramienta",
         "description_column": "Descripción",
         "limits_title": "Comportamiento y límites",
@@ -976,7 +994,7 @@
         "status_column": "Estado",
         "cause_fix_column": "Causa y solución",
         "http_400": "Comprueba el cuerpo JSON-RPC, la versión del protocolo y la coincidencia de los encabezados method/name.",
-        "http_401": "Envía un token Bearer válido de propietario u operador. Se ignoran las cookies.",
+        "http_401": "Envía un token Bearer válido de propietario, vinculado u operador. Se ignoran las cookies.",
         "http_403": "Usa el origen del propio servidor o uno permitido explícitamente.",
         "http_405": "Usa POST. GET y DELETE no son compatibles.",
         "project_title": "Datos de Citylist",
@@ -1019,6 +1037,8 @@
       }
     },
     "swagger": {
+      "expand_operation": "Expandir operación",
+      "collapse_operation": "Contraer operación",
       "title": "API de Citylist",
       "description": "Datos de referencia públicos y de solo lectura sobre ciudades y códigos ZIP de Estados Unidos.",
       "success": "Respuesta correcta",
@@ -1047,7 +1067,9 @@
         "query": "Texto que se buscará.",
         "latitude": "Latitud en grados decimales.",
         "longitude": "Longitud en grados decimales.",
-        "radius": "Radio de búsqueda en kilómetros."
+        "radius": "Radio de búsqueda en kilómetros.",
+        "filename": "Nombre del archivo binario de la versión.",
+        "name": "Categoría del informe del navegador: csp, nel o default."
       },
       "endpoints": {
         "api_info": "Obtener información de la API.",
@@ -1070,7 +1092,9 @@
         "random": "Obtener una ciudad aleatoria.",
         "random_text": "Obtener una ciudad aleatoria como texto.",
         "graphql": "Ejecutar una consulta GraphQL de solo lectura.",
-        "generic": "Usar este punto de conexión público de la API."
+        "generic": "Usar este punto de conexión público de la API.",
+        "cli_binary_download": "Descargar un binario de lanzamiento de la CLI.",
+        "server_reports": "Enviar un informe de seguridad o red del navegador."
       }
     },
     "server_cli": {
@@ -1317,7 +1341,8 @@
       "common_yes": "sí",
       "common_no": "no",
       "error_scheduler_command": "Falló el comando del programador: {error}",
-      "error_migrate_owner_token_suffix": "No se pudieron migrar los metadatos de los tokens de propietario: {error}"
+      "error_migrate_owner_token_suffix": "No se pudieron migrar los metadatos de los tokens de propietario: {error}",
+      "restore_key_material_kept": "Advertencia: se conservaron las claves remotas actuales; los informes cifrados con la clave archivada podrían no poder leerse hasta que se importe explícitamente."
     },
     "service": {
       "confirm_uninstall": "Esto eliminará TODOS los datos, las configuraciones y el usuario del sistema. ¿Desea continuar? [s/N]",
@@ -1382,6 +1407,52 @@
         "root_required_for_account": "Se requieren privilegios de root para crear una cuenta de servicio del sistema",
         "user_creation_tool_missing": "No está disponible ni useradd ni adduser",
         "group_creation_tool_missing": "No está disponible ni groupadd ni addgroup"
+      }
+    },
+    "homepage": {
+      "title": "Base de datos mundial de ciudades",
+      "description": "Accede a datos completos de ciudades de todo el mundo. Busca, filtra y descubre ciudades con herramientas geográficas.",
+      "actions": {
+        "search": {
+          "label": "Empezar a buscar"
+        },
+        "api_docs": {
+          "label": "Ver documentación de API"
+        }
+      },
+      "stats": {
+        "cities": {
+          "label": "Ciudades",
+          "value": "{count}"
+        },
+        "countries": {
+          "label": "Países",
+          "value": "{count}"
+        }
+      },
+      "sections": {
+        "features": {
+          "title": "Funciones potentes",
+          "description": "Todo lo necesario para trabajar con datos de ciudades",
+          "items": {
+            "smart_search": {
+              "label": "Búsqueda inteligente",
+              "description": "Busca ciudades por nombre con resultados inmediatos."
+            },
+            "geolocation": {
+              "label": "Geolocalización",
+              "description": "Encuentra la ciudad más cercana a unas coordenadas."
+            },
+            "rest_api": {
+              "label": "API REST",
+              "description": "Una API REST de solo lectura con respuestas JSON."
+            }
+          }
+        },
+        "quick_start": {
+          "title": "Inicio rápido",
+          "description": "Prueba la API con estos ejemplos"
+        }
       }
     }
   }

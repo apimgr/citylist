@@ -2,6 +2,15 @@ package theme
 
 import "testing"
 
+func TestThemePaletteErrorForegroundsMatchWebContrastTokens(t *testing.T) {
+	if ThemePaletteDark.OnError != "#282a36" {
+		t.Errorf("dark on-error = %q, want #282a36", ThemePaletteDark.OnError)
+	}
+	if ThemePaletteLight.OnError != "#ffffff" {
+		t.Errorf("light on-error = %q, want #ffffff", ThemePaletteLight.OnError)
+	}
+}
+
 func TestDetectTerminalTheme(t *testing.T) {
 	for _, test := range []struct{ value, want string }{
 		{"", "dark"}, {"15;0", "dark"}, {"0;7", "light"}, {"0;15", "light"},

@@ -29,12 +29,14 @@ func (s *Server) handlePreferencesSyncAPI(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts GET requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	state := s.preferenceState(r)
 	query := s.preferenceQuery(r)
-	state.URL = s.BuildURL(r, "/server/preferences/sync/import") + "?" + query.Encode()
+	if importURL := s.BuildURL(r, "/server/preferences/sync/import"); importURL != "" {
+		state.URL = importURL + "?" + query.Encode()
+	}
 	state.Code = base64.RawURLEncoding.EncodeToString([]byte(query.Encode()))
 	s.respondJSON(w, http.StatusOK, APIResponse{Success: true, Data: state})
 }
@@ -42,7 +44,7 @@ func (s *Server) handlePreferencesSyncAPI(w http.ResponseWriter, r *http.Request
 func (s *Server) handlePreferencesSyncImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts GET requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	values, _ := url.ParseQuery(r.URL.RawQuery)
@@ -58,7 +60,7 @@ func (s *Server) handlePreferencesSyncImport(w http.ResponseWriter, r *http.Requ
 func (s *Server) handlePreferencesSyncPost(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts POST requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	_ = r.ParseForm()
@@ -84,18 +86,18 @@ func (s *Server) handlePreferencesAPI(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		values, err := s.preferenceInput(w, r)
 		if err != nil {
-			s.respondError(w, http.StatusBadRequest, "VALIDATION_FAILED", "No valid preference values were supplied")
+			s.respondError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 			return
 		}
 		result := s.applyPreferenceImport(w, r, values)
 		if len(result.Applied) == 0 {
-			s.respondError(w, http.StatusBadRequest, "VALIDATION_FAILED", "No valid preference values were supplied")
+			s.respondError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 			return
 		}
 		s.respondJSON(w, http.StatusOK, APIResponse{Success: true, Data: result})
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts GET and POST requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 	}
 }
 
@@ -103,7 +105,7 @@ func (s *Server) handlePreferencesImportAPI(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts GET requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	values, _ := url.ParseQuery(r.URL.RawQuery)

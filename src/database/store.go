@@ -32,6 +32,7 @@ type Store struct {
 	remote  bool
 	memory  bool
 	cache   *localCache
+	tokenIDColumn string
 }
 
 // OpenLibSQL opens bounded read and single-writer pools for a remote libSQL URL.
@@ -303,7 +304,11 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, Reader) error
 		if err == nil || !s.cache.offlineMode || !isRemoteUnavailable(err) || !s.cache.hasSnapshot() {
 			return err
 		}
-		return fn(ctx, s.cache.store.readDB)
+		cacheErr := fn(ctx, s.cache.store.readDB)
+		if cacheErr != nil && strings.Contains(strings.ToLower(cacheErr.Error()), "no such table") {
+			return err
+		}
+		return cacheErr
 	}
 	return fn(ctx, s.readDB)
 }
@@ -315,31 +320,48 @@ func (s *Store) HasColumn(ctx context.Context, table, column string) (bool, erro
 	}
 	s.dbMu.RLock()
 	remote := s.remote
-	s.dbMu.RUnlock()
 	if remote {
-		table = DatabaseObjectName(table, "libsql")
+		defer s.dbMu.RUnlock()
+		ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
+		defer cancel()
+		return hasDatabaseColumn(ctx, s.readDB, DatabaseObjectName(table, "libsql"), column)
 	}
+	s.dbMu.RUnlock()
 	found := false
 	err := s.Read(ctx, func(ctx context.Context, reader Reader) (retErr error) {
-		rows, err := reader.QueryContext(ctx, "PRAGMA table_info("+table+")")
-		if err != nil {
-			return err
-		}
-		defer func() { retErr = errors.Join(retErr, rows.Close()) }()
-		for rows.Next() {
-			var ordinal, notNull, primaryKey int
-			var name, columnType string
-			var defaultValue interface{}
-			if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-				return err
-			}
-			if name == column {
-				found = true
-			}
-		}
-		return rows.Err()
+		var err error
+		found, err = hasDatabaseColumn(ctx, reader, table, column)
+		return err
 	})
 	return found, err
+}
+
+func hasDatabaseColumn(ctx context.Context, reader Reader, table, column string) (bool, error) {
+	rows, err := reader.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for rows.Next() {
+		var ordinal, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 func simpleIdentifier(value string) bool {
@@ -356,6 +378,16 @@ func simpleIdentifier(value string) bool {
 
 // Write runs a bounded write transaction and retries SQLite busy errors.
 func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.write(ctx, fn, true)
+}
+
+// WriteExcluded writes only to tables that are excluded from the local cache.
+// Callers must not use it for application data, because it skips cache sync.
+func (s *Store) WriteExcluded(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.write(ctx, fn, false)
+}
+
+func (s *Store) write(ctx context.Context, fn func(*sql.Tx) error, syncCache bool) error {
 	if fn == nil {
 		return errors.New("database write callback is required")
 	}
@@ -385,7 +417,7 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 				s.cache.offline = true
 				s.cache.mu.Unlock()
 			}
-			if err == nil && s.cache != nil {
+			if err == nil && syncCache && s.cache != nil {
 				if syncErr := s.cache.sync(ctx, s); syncErr != nil {
 					var rowErr *cacheRowSyncError
 					var cleanupErr error
@@ -474,10 +506,7 @@ func (s *Store) Snapshot(ctx context.Context, destination string) error {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	if s.remote {
-		if s.cache == nil {
-			return errors.New("remote database has no local cache snapshot")
-		}
-		return s.cache.store.Snapshot(ctx, destination)
+		return errors.New("remote database cache is a derived replica and cannot be used as a backup snapshot")
 	}
 	if s.writeDB == nil {
 		return errors.New("SQLite snapshot requires a local database")
@@ -524,7 +553,7 @@ func (s *Store) HasLocalSnapshot() bool {
 	}
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	return !s.remote || s.cache != nil
+	return !s.remote && s.writeDB != nil
 }
 
 func (s *Store) writeOnce(ctx context.Context, fn func(*sql.Tx) error) error {
@@ -554,9 +583,11 @@ func isBusy(err error) bool {
 
 // EnsureSchema creates the shared application tables and indexes idempotently.
 func (s *Store) EnsureSchema(ctx context.Context) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+	legacyTokenKey := false
+	var err error
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		for _, statement := range schemaStatements {
-			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE INDEX") {
+			if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE TABLE") {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -566,19 +597,99 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		if err := applyCanonicalColumnRenames(ctx, tx, s.remote); err != nil {
 			return err
 		}
-		if err := ensureSchemaColumns(ctx, tx, s.remote); err != nil {
+		legacyTokenKey, err = ensureSchemaColumns(ctx, tx, s.remote)
+		if err != nil {
+			return err
+		}
+		if err := migrateSchemaData(ctx, tx, s.remote, legacyTokenKey); err != nil {
 			return err
 		}
 		for _, statement := range schemaStatements {
-			if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE INDEX") {
+			upper := strings.ToUpper(strings.TrimSpace(statement))
+			if !strings.HasPrefix(upper, "CREATE INDEX") && !strings.HasPrefix(upper, "CREATE UNIQUE INDEX") {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("apply schema index: %w", err)
 			}
 		}
+		if legacyTokenKey {
+			if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`); err != nil {
+				return fmt.Errorf("create api_tokens.public_id unique index: %w", err)
+			}
+		}
 		return nil
 	})
+	if err == nil {
+		if legacyTokenKey {
+			s.tokenIDColumn = "public_id"
+		} else {
+			s.tokenIDColumn = "id"
+		}
+	}
+	return err
+}
+
+func (s *Store) TokenIDColumn() string {
+	if s != nil && s.tokenIDColumn == "public_id" {
+		return "public_id"
+	}
+	return "id"
+}
+
+// AllowWeightedRate counts the current request before evaluating a fixed-window
+// approximation weighted by traffic in the immediately previous window.
+func (s *Store) AllowWeightedRate(ctx context.Context, key string, now time.Time, window time.Duration, limit int) (bool, error) {
+	if key == "" || window <= 0 || limit <= 0 {
+		return false, errors.New("weighted rate limit requires a key, positive window, and positive limit")
+	}
+	windowSeconds := int64(window / time.Second)
+	if windowSeconds < 1 {
+		return false, errors.New("weighted rate limit window must be at least one second")
+	}
+	currentStart := now.UTC().Unix() / windowSeconds * windowSeconds
+	allowed := false
+	err := s.WriteExcluded(ctx, func(tx *sql.Tx) error {
+		var count, previous, start int64
+		err := tx.QueryRowContext(ctx, `SELECT count, prev_count, window_start FROM rate_limits WHERE key = ?`, key).Scan(&count, &previous, &start)
+		if errors.Is(err, sql.ErrNoRows) {
+			count, previous, start = 1, 0, currentStart
+			_, err = tx.ExecContext(ctx, `INSERT INTO rate_limits (key, count, prev_count, window_start, updated_at) VALUES (?, ?, ?, ?, ?)`, key, count, previous, start, now.UTC().Unix())
+			if err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if currentStart > start {
+			if currentStart-start == windowSeconds {
+				previous = count
+			} else {
+				previous = 0
+			}
+			count, start = 1, currentStart
+			_, err = tx.ExecContext(ctx, `UPDATE rate_limits SET count = ?, prev_count = ?, window_start = ?, updated_at = ? WHERE key = ?`, count, previous, start, now.UTC().Unix(), key)
+			if err != nil {
+				return err
+			}
+		} else {
+			count++
+			_, err = tx.ExecContext(ctx, `UPDATE rate_limits SET count = ?, updated_at = ? WHERE key = ?`, count, now.UTC().Unix(), key)
+			if err != nil {
+				return err
+			}
+		}
+		elapsed := now.UTC().Unix() - start
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		if elapsed > windowSeconds {
+			elapsed = windowSeconds
+		}
+		weighted := float64(previous)*(1-float64(elapsed)/float64(windowSeconds)) + float64(count)
+		allowed = weighted <= float64(limit)
+		return nil
+	})
+	return allowed, err
 }
 
 type schemaColumnRename struct {
@@ -595,134 +706,195 @@ var canonicalSchemaRenames = []schemaColumnRename{
 }
 
 // ensureSchemaColumns adds nullable fields introduced after the initial schema.
-func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) error {
+func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) (bool, error) {
+	for _, column := range []struct{ table, name, definition string }{
+		{"rate_limits", "prev_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"scheduler_tasks", "locked_by", "TEXT"},
+		{"scheduler_tasks", "locked_at", "INTEGER"},
+	} {
+		columns, err := tableColumnNames(ctx, tx, column.table, remote)
+		if err != nil {
+			return false, err
+		}
+		if !columns[column.name] {
+			table := DatabaseObjectName(column.table, map[bool]string{true: "libsql", false: "sqlite"}[remote])
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column.name+" "+column.definition); err != nil {
+				return false, fmt.Errorf("add %s.%s: %w", column.table, column.name, err)
+			}
+		}
+	}
 	tokenColumns, err := tableColumnNames(ctx, tx, "api_tokens", remote)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !tokenColumns["token_last4"] {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE api_tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''"); err != nil {
-			return fmt.Errorf("add api_tokens.token_last4: %w", err)
+			return false, fmt.Errorf("add api_tokens.token_last4: %w", err)
 		}
 	}
-	if err := migrateTokenIDsToUUID(ctx, tx, remote); err != nil {
+	if !tokenColumns["scope"] {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('read', 'read-write', 'global'))"); err != nil {
+			return false, fmt.Errorf("add api_tokens.scope: %w", err)
+		}
+	}
+	legacyTokenKey, err := legacyIntegerTokenKey(ctx, tx, remote)
+	if err != nil {
+		return false, err
+	}
+	if legacyTokenKey && !tokenColumns["public_id"] {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE api_tokens ADD COLUMN public_id TEXT"); err != nil {
+			return false, fmt.Errorf("add api_tokens.public_id: %w", err)
+		}
+	}
+	for _, column := range []struct{ table, name, definition string }{
+		{"security_reports", "id_window", "BIGINT"},
+		{"scheduler_history", "finished_at", "INTEGER"},
+	} {
+		columns, err := tableColumnNames(ctx, tx, column.table, remote)
+		if err != nil {
+			return false, err
+		}
+		if !columns[column.name] {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+column.table+" ADD COLUMN "+column.name+" "+column.definition); err != nil {
+				return false, fmt.Errorf("add %s.%s: %w", column.table, column.name, err)
+			}
+		}
+	}
+	return legacyTokenKey, nil
+}
+
+func legacyIntegerTokenKey(ctx context.Context, tx *sql.Tx, remote bool) (legacy bool, retErr error) {
+	table := DatabaseObjectName("api_tokens", map[bool]string{true: "libsql", false: "sqlite"}[remote])
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, fmt.Errorf("inspect api_tokens key type: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	for rows.Next() {
+		var ordinal, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("read api_tokens key type: %w", err)
+		}
+		if name == "id" {
+			return strings.Contains(strings.ToUpper(columnType), "INT"), nil
+		}
+	}
+	return false, fmt.Errorf("api_tokens.id is missing")
+}
+
+func migrateSchemaData(ctx context.Context, tx *sql.Tx, remote, legacyTokenKey bool) error {
+	if legacyTokenKey {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM api_tokens WHERE public_id IS NULL OR public_id = ''`)
+		if err != nil {
+			return fmt.Errorf("read legacy api token IDs: %w", err)
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("read legacy api token ID: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read legacy api token IDs: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close legacy api token IDs: %w", err)
+		}
+		for _, id := range ids {
+			publicID, err := uuid.NewV7()
+			if err != nil {
+				return fmt.Errorf("generate public API token ID: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET public_id = ? WHERE id = ? AND (public_id IS NULL OR public_id = '')`, publicID.String(), id); err != nil {
+				return fmt.Errorf("backfill api_tokens.public_id: %w", err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary' AND scope <> 'global'`); err != nil {
+		return fmt.Errorf("backfill primary token scopes: %w", err)
+	}
+	if err := backfillLegacyReportWindows(ctx, tx, remote); err != nil {
 		return err
 	}
 	reportColumns, err := tableColumnNames(ctx, tx, "security_reports", remote)
 	if err != nil {
 		return err
 	}
-	if !reportColumns["id_window"] {
-		if _, err := tx.ExecContext(ctx, "ALTER TABLE security_reports ADD COLUMN id_window BIGINT NOT NULL DEFAULT 0"); err != nil {
-			return fmt.Errorf("add security_reports.id_window: %w", err)
-		}
-	}
 	if reportColumns["security_id"] {
-		// Older versions persisted the rotating security.txt credential. Preserve
-		// reports while replacing it with the report creation window and erasing
-		// the credential from the legacy column.
-		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET id_window = CAST(strftime('%s', created_at) AS INTEGER) / 172800 WHERE id_window = 0`); err != nil {
-			return fmt.Errorf("backfill security_reports.id_window: %w", err)
-		}
 		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET security_id = '' WHERE security_id <> ''`); err != nil {
 			return fmt.Errorf("redact legacy security report ids: %w", err)
 		}
 	}
-	columns, err := tableColumnNames(ctx, tx, "scheduler_history", remote)
-	if err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO health_write_probe (id, checked_at) VALUES (1, 0)`); err != nil {
+		return fmt.Errorf("seed health write probe: %w", err)
 	}
-	if !columns["finished_at"] {
-		if _, err := tx.ExecContext(ctx, "ALTER TABLE scheduler_history ADD COLUMN finished_at INTEGER"); err != nil {
-			return fmt.Errorf("add scheduler_history.finished_at: %w", err)
+	return nil
+}
+
+func backfillLegacyReportWindows(ctx context.Context, tx *sql.Tx, remote bool) error {
+	table := DatabaseObjectName("security_reports", map[bool]string{true: "libsql", false: "sqlite"}[remote])
+	rows, err := tx.QueryContext(ctx, "SELECT tracking_id, created_at FROM "+table+" WHERE id_window IS NULL OR id_window = 0")
+	if err != nil {
+		return fmt.Errorf("read legacy security report timestamps: %w", err)
+	}
+	type legacyReport struct {
+		id     string
+		window int64
+	}
+	var pending []legacyReport
+	for rows.Next() {
+		var item legacyReport
+		var raw any
+		if err := rows.Scan(&item.id, &raw); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read legacy security report timestamp: %w", err)
+		}
+		var created time.Time
+		switch value := raw.(type) {
+		case time.Time:
+			created = value
+		case []byte:
+			created, err = parseDatabaseTimestamp(string(value))
+		case string:
+			created, err = parseDatabaseTimestamp(value)
+		default:
+			created, err = parseDatabaseTimestamp(fmt.Sprint(value))
+		}
+		if err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("legacy security report %q has unparseable created_at: %w", item.id, err)
+		}
+		item.window = created.UTC().Unix() / 172800
+		pending = append(pending, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read legacy security report timestamps: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close legacy security report timestamps: %w", err)
+	}
+	for _, item := range pending {
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET id_window = ? WHERE tracking_id = ? AND (id_window IS NULL OR id_window = 0)", item.window, item.id); err != nil {
+			return fmt.Errorf("backfill security_reports.id_window: %w", err)
 		}
 	}
 	return nil
 }
 
-func migrateTokenIDsToUUID(ctx context.Context, tx *sql.Tx, remote bool) error {
-	types := make(map[string]string)
-	table := DatabaseObjectName("api_tokens", map[bool]string{true: "libsql", false: "sqlite"}[remote])
-	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
-	if err != nil {
-		return fmt.Errorf("inspect api_tokens ID schema: %w", err)
-	}
-	for rows.Next() {
-		var ordinal, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("read api_tokens ID schema: %w", err)
-		}
-		types[name] = strings.ToUpper(strings.TrimSpace(columnType))
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("read api_tokens ID schema: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close api_tokens ID schema: %w", err)
-	}
-	if types["id"] == "TEXT" {
-		return nil
-	}
-	legacyName := DatabaseObjectName("api_tokens_legacy", map[bool]string{true: "libsql", false: "sqlite"}[remote])
-	if _, err := tx.ExecContext(ctx, "ALTER TABLE api_tokens RENAME TO "+legacyName); err != nil {
-		return fmt.Errorf("rename legacy api_tokens table: %w", err)
-	}
-	for _, statement := range schemaStatements {
-		upper := strings.ToUpper(strings.TrimSpace(statement))
-		if strings.HasPrefix(upper, "CREATE TABLE IF NOT EXISTS API_TOKENS (") {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("create UUID api_tokens table: %w", err)
-			}
-			break
+func parseDatabaseTimestamp(value string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed, nil
 		}
 	}
-	const query = `SELECT owner_id, kind, name, token_hash, token_prefix, token_last4, token_enc, created_at, rotated_at, expires_at, last_used_at, revoked_at, revoked_reason FROM api_tokens_legacy ORDER BY id`
-	legacyRows, err := tx.QueryContext(ctx, query)
-	if err != nil {
-		return fmt.Errorf("read legacy api_tokens: %w", err)
-	}
-	columns := []string{"owner_id", "kind", "name", "token_hash", "token_prefix", "token_last4", "token_enc", "created_at", "rotated_at", "expires_at", "last_used_at", "revoked_at", "revoked_reason"}
-	placeholders := make([]string, len(columns)+1)
-	for i := range placeholders {
-		placeholders[i] = "?"
-	}
-	insert := `INSERT INTO api_tokens (id,` + strings.Join(columns, ",") + `) VALUES (` + strings.Join(placeholders, ",") + `)`
-	for legacyRows.Next() {
-		values := make([]any, len(columns))
-		destinations := make([]any, len(values))
-		for i := range values {
-			destinations[i] = &values[i]
-		}
-		if err := legacyRows.Scan(destinations...); err != nil {
-			_ = legacyRows.Close()
-			return fmt.Errorf("scan legacy api token: %w", err)
-		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			_ = legacyRows.Close()
-			return fmt.Errorf("generate migrated API token UUID: %w", err)
-		}
-		args := append([]any{id.String()}, values...)
-		if _, err := tx.ExecContext(ctx, insert, args...); err != nil {
-			_ = legacyRows.Close()
-			return fmt.Errorf("copy legacy API token: %w", err)
-		}
-	}
-	if err := legacyRows.Err(); err != nil {
-		_ = legacyRows.Close()
-		return fmt.Errorf("read legacy api_tokens: %w", err)
-	}
-	if err := legacyRows.Close(); err != nil {
-		return fmt.Errorf("close legacy api_tokens: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, "DROP TABLE "+legacyName); err != nil {
-		return fmt.Errorf("drop legacy api_tokens table: %w", err)
-	}
-	return nil
+	return time.Time{}, fmt.Errorf("unsupported timestamp %q", value)
 }
 
 func applyCanonicalColumnRenames(ctx context.Context, tx *sql.Tx, remote bool) error {

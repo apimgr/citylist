@@ -1,11 +1,15 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/apimgr/citylist/src/common/i18n"
 	"github.com/apimgr/citylist/src/common/theme"
+	"github.com/apimgr/citylist/src/config"
 	graphiqltheme "github.com/apimgr/citylist/src/graphql"
 	swaggertheme "github.com/apimgr/citylist/src/swagger"
 )
@@ -52,17 +56,76 @@ func (s *Server) handleCommonCSS(w http.ResponseWriter, r *http.Request) {
 		"__CITYLIST_LIGHT_ON_ERROR__", light.OnError,
 	)
 	content := []byte(replacer.Replace(string(data)))
-	content = append(content, []byte(swaggertheme.ThemeCSS())...)
-	content = append(content, []byte(graphiqltheme.ThemeCSS())...)
 	if strings.Contains(string(content), "__CITYLIST_") {
-		http.Error(w, "Theme palette is incomplete", http.StatusInternalServerError)
+		http.Error(w, i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"), http.StatusInternalServerError)
+		return
+	}
+	serveGeneratedCSS(w, r, content, string(content))
+}
+
+func (s *Server) handleRuntimeCSS(w http.ResponseWriter, r *http.Request) {
+	ui := s.cfg.Server.Notifications.WebUI
+	content := []byte(runtimeCSSForConfig(s.cfg.Web.UI.Accent, ui))
+	if len(content) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	serveGeneratedCSS(w, r, content, string(content))
+}
+
+func runtimeCSSContent(ui config.WebUINotificationConfig) string {
+	var values []string
+	if ui.Duration != 3 {
+		values = append(values, "--toast-duration: "+strconv.Itoa(ui.Duration)+"s")
+	}
+	if ui.WarningDuration != 5 {
+		values = append(values, "--toast-duration-warning: "+strconv.Itoa(ui.WarningDuration)+"s")
+	}
+	if len(values) == 0 {
+		return ""
+	}
+	return "@layer tokens { :root { " + strings.Join(values, "; ") + "; } }\n"
+}
+
+func runtimeCSSForConfig(accent string, ui config.WebUINotificationConfig) string {
+	var content strings.Builder
+	if accent != "" {
+		if css, err := accentCSS(accent); err == nil {
+			content.WriteString(css)
+		}
+	}
+	content.WriteString(runtimeCSSContent(ui))
+	return content.String()
+}
+
+func (s *Server) handleSwaggerThemeCSS(w http.ResponseWriter, r *http.Request) {
+	content := []byte(swaggertheme.ThemeCSS())
+	serveGeneratedCSS(w, r, content, string(content))
+}
+
+func (s *Server) handleGraphQLThemeCSS(w http.ResponseWriter, r *http.Request) {
+	content := []byte(graphiqltheme.ThemeCSS())
+	serveGeneratedCSS(w, r, content, string(content))
+}
+
+func serveGeneratedCSS(w http.ResponseWriter, r *http.Request, content []byte, inputs string) {
+	hash := sha256.Sum256([]byte(inputs))
+	stamp := hex.EncodeToString(hash[:])
+	etag := `"` + stamp + `"`
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("ETag", etag)
+	if r.URL.Query().Get("v") == stamp {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
-	if setAssetCacheHeaders(w, r) {
-		return
-	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(content)

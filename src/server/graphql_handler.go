@@ -82,8 +82,11 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 	}
 	if request.Query == "" {
 		if r.Method == http.MethodGet {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = io.WriteString(w, "Provide a GraphQL query with the query parameter.\n")
+			w.Header().Set("Content-Type", "application/graphql-response+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]string{{"message": "Missing required query parameter: query"}},
+			})
 			return
 		}
 		s.respondError(w, http.StatusBadRequest, "MISSING_QUERY", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))

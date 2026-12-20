@@ -2,8 +2,13 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"embed"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -37,6 +42,7 @@ import (
 	"github.com/apimgr/citylist/src/scheduler"
 	"github.com/apimgr/citylist/src/server/metrics"
 	sslmanager "github.com/apimgr/citylist/src/ssl"
+	swaggertheme "github.com/apimgr/citylist/src/swagger"
 	"github.com/apimgr/citylist/src/zipcodes"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -84,6 +90,10 @@ type Server struct {
 	scheduler               *scheduler.Scheduler
 	configWatcher           *config.ConfigWatcher
 	cfg                     *config.Config
+	cliBinaryMu             sync.RWMutex
+	cliBinarySignature      string
+	cliBinaryVersions       map[string]cliBinaryVersion
+	cliBinaryArtifacts      map[string]cliBinaryArtifact
 	address                 string
 	port                    string
 	configDir               string
@@ -112,8 +122,6 @@ type Server struct {
 	maintenance             *maintenanceState
 	requestHoursMu          sync.Mutex
 	requestHours            [24]requestHour
-	rateMu                  sync.Mutex
-	rateBuckets             map[string]rateBucket
 	trustedPrefixes         []netip.Prefix
 	trustedProxyMu          sync.RWMutex
 	trustedProxyRefreshMu   sync.Mutex
@@ -255,12 +263,6 @@ func (s *Server) maintenanceSnapshotLocked() *Maintenance {
 	return snapshot
 }
 
-// rateBucket tracks one client address during a fixed request window.
-type rateBucket struct {
-	window time.Time
-	count  int
-}
-
 const (
 	requestsPerMinute       = 120
 	globalRequestsPerMinute = 240
@@ -282,6 +284,7 @@ type HealthResponse struct {
 	Status         string         `json:"status"`
 	PendingRestart bool           `json:"pending_restart,omitempty"`
 	RestartReason  []string       `json:"restart_reason,omitempty"`
+	DegradedReasons []string      `json:"degraded_reasons,omitempty"`
 	Maintenance    *Maintenance   `json:"maintenance,omitempty"`
 	Version        string         `json:"version"`
 	GoVersion      string         `json:"go_version"`
@@ -486,7 +489,6 @@ func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 		startedAt:         time.Now(),
 		graphQL:           graphQLByLanguage["en"],
 		graphQLByLanguage: graphQLByLanguage,
-		rateBuckets:       make(map[string]rateBucket),
 		trustedPrefixes:   parseTrustedProxyPrefixes(cfg.Server.TrustedProxies.Additional),
 		metricsCollector:  metrics.NewSystemCollector("", cfg.Server.Metrics.IncludeSystem, cfg.Server.Metrics.IncludeRuntime),
 	}
@@ -530,13 +532,14 @@ func (s *Server) Router() http.Handler {
 		}
 		s.applyRobotsHeader(w, r)
 		s.router.ServeHTTP(w, r)
-	}))
+	}), s.cfg.Web.Headers.ClearSiteData.ExecutionContexts)
 }
 
 type panicResponseWriter struct {
 	http.ResponseWriter
-	status  int
-	request *http.Request
+	status                 int
+	request                *http.Request
+	clearExecutionContexts bool
 }
 
 func (w *panicResponseWriter) WriteHeader(status int) {
@@ -544,7 +547,7 @@ func (w *panicResponseWriter) WriteHeader(status int) {
 		return
 	}
 	if strings.HasPrefix(strings.ToLower(w.Header().Get("Content-Type")), "text/html") {
-		setHTMLCacheHeaders(w.ResponseWriter, w.request, status)
+		setHTMLCacheHeaders(w.ResponseWriter, w.request, status, w.clearExecutionContexts)
 	}
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
@@ -557,9 +560,9 @@ func (w *panicResponseWriter) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-func panicSafeHandler(next http.Handler) http.Handler {
+func panicSafeHandler(next http.Handler, clearExecutionContexts bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tracked := &panicResponseWriter{ResponseWriter: w, request: r}
+		tracked := &panicResponseWriter{ResponseWriter: w, request: r, clearExecutionContexts: clearExecutionContexts}
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				slog.Error("http.handler_panic", "panic", recovered, "stack", string(debug.Stack()))
@@ -686,6 +689,7 @@ func (s *Server) SetDataDir(dataDir string) {
 	s.dataDir = strings.TrimSpace(dataDir)
 	s.metricsCollector = metrics.NewSystemCollector(s.dataDir, s.cfg.Server.Metrics.IncludeSystem, s.cfg.Server.Metrics.IncludeRuntime)
 	s.metricsCollector.SetAdditionalCollector(s.collectApplicationMetrics)
+	s.refreshCLIBinaryVersions()
 }
 
 func (s *Server) collectApplicationMetrics() {
@@ -769,9 +773,15 @@ func (s *Server) RunListeners(ctx context.Context, addr string, listeners []net.
 		serverHandler = certManager.GetHTTPHandler(serverHandler)
 	}
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           serverHandler,
-		TLSConfig:         tlsConfig,
+		Addr:      addr,
+		Handler:   serverHandler,
+		TLSConfig: tlsConfig,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			if circuitID, ok := tor.CircuitID(conn); ok {
+				return context.WithValue(ctx, torCircuitRateIdentityKey{}, circuitID)
+			}
+			return ctx
+		},
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      65 * time.Second,
@@ -858,6 +868,12 @@ func tlsConfigured(configuredPorts string, sslEnabled bool) bool {
 
 func (s *Server) setupRoutes() {
 	r := s.router
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("X-Build", AssetStamp())
+			next.ServeHTTP(w, req)
+		})
+	})
 	r.Use(s.healthStatsMiddleware)
 	if !validAPIVersion(s.cfg.Server.APIVersion) {
 		s.cfg.Server.APIVersion = "v1"
@@ -880,6 +896,14 @@ func (s *Server) setupRoutes() {
 	// Middleware
 
 	r.Use(s.realIPMiddleware)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if circuitID, ok := r.Context().Value(torCircuitRateIdentityKey{}).(string); ok && circuitID != "" {
+				r = i18n.WithTorRequest(r)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	r.Use(s.gpcMiddleware)
 	r.Use(s.metricsMiddleware)
 	r.Use(s.accessLogMiddleware)
@@ -898,19 +922,20 @@ func (s *Server) setupRoutes() {
 		Available:        s.cfg.Server.I18n.Available,
 	}))
 	r.Use(s.maintenanceMiddleware)
+	r.Use(s.secFetchMiddleware)
 	r.Use(s.csrfMiddleware)
 	r.Use(s.debugAuthMiddleware)
 	r.Use(s.debugMiddleware)
 	s.registerDebugRoutes(r)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		s.renderError(w, r, http.StatusNotFound, "This page could not be found.")
+		s.renderError(w, r, http.StatusNotFound, i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
 	})
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/server/tor/") {
-			s.respondJSON(w, http.StatusNotFound, APIResponse{Success: false, Error: "NOT_FOUND", Message: "This page could not be found."})
+			s.respondJSON(w, http.StatusNotFound, APIResponse{Success: false, Error: "NOT_FOUND", Message: i18n.Translate(i18n.LangFromRequest(r), "errors.not_found")})
 			return
 		}
-		s.renderError(w, r, http.StatusMethodNotAllowed, "This request method is not supported.")
+		s.renderError(w, r, http.StatusMethodNotAllowed, i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 	})
 
 	// Static files
@@ -920,6 +945,12 @@ func (s *Server) setupRoutes() {
 	r.Head("/static/css/accent.css", s.handleAccentCSS)
 	r.Get("/static/css/common.css", s.handleCommonCSS)
 	r.Head("/static/css/common.css", s.handleCommonCSS)
+	r.Get("/static/css/runtime.css", s.handleRuntimeCSS)
+	r.Head("/static/css/runtime.css", s.handleRuntimeCSS)
+	r.Get("/static/css/swagger-theme.css", s.handleSwaggerThemeCSS)
+	r.Head("/static/css/swagger-theme.css", s.handleSwaggerThemeCSS)
+	r.Get("/static/css/graphql-theme.css", s.handleGraphQLThemeCSS)
+	r.Head("/static/css/graphql-theme.css", s.handleGraphQLThemeCSS)
 	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		file, err := staticContent.Open(strings.TrimPrefix(r.URL.Path, "/static/"))
 		if err != nil {
@@ -972,7 +1003,7 @@ func (s *Server) setupRoutes() {
 	r.Get("/server/preferences/sync", s.handlePreferencesSyncPage)
 	r.Get("/server/preferences/sync/import", s.handlePreferencesSyncImport)
 	r.Get("/server/dpo", s.handleDPOPage)
-	r.Post("/announcements/dismiss", s.handleAnnouncementDismiss)
+	r.Post("/server/announcements/dismiss", s.handleAnnouncementDismiss)
 	r.Post("/server/preferences/token/create", s.handleOwnerTokenIssueWeb)
 	r.Post("/server/preferences/token/restore", s.handleOwnerTokenRestore)
 	r.Post("/server/preferences/token/forget", s.handleOwnerTokenForget)
@@ -984,11 +1015,13 @@ func (s *Server) setupRoutes() {
 	r.Post("/server/preferences/tokens/{id}/rotate", s.handleOwnerTokenLinkedAction)
 	r.Post("/server/preferences/tokens/{id}/update", s.handleOwnerTokenLinkedAction)
 	r.Post("/server/preferences/tokens/{id}/revoke", s.handleOwnerTokenLinkedAction)
+	r.Get(apiPrefix+"/homepage", s.handleHomepageAPI)
 	r.Get(apiPrefix+"/server/about", s.apiPage(s.handleAboutPage))
 	r.Get(apiPrefix+"/server/help", s.apiPage(s.handleHelpPage))
 	r.Get(apiPrefix+"/server/help/mcp", s.apiPage(s.handleMCPHelp))
 	r.Get(apiPrefix+"/server/contact", s.handleContactAPI)
 	r.Post(apiPrefix+"/server/contact", s.handleContactAPI)
+	r.Post(apiPrefix+"/server/reports/{name}", s.handleBrowserReport)
 	r.Get(apiPrefix+"/server/security", s.apiPage(s.handleSecurityPage))
 	r.Get(apiPrefix+"/server/security/policy", s.apiPage(s.handleSecurityPolicy))
 	r.Get(apiPrefix+"/server/security/thanks", s.apiPage(s.handleSecurityThanks))
@@ -1055,6 +1088,7 @@ func (s *Server) setupRoutes() {
 
 	// API routes
 	r.Get(apiPrefix+"/server/auth/check", s.handleAuthCheck)
+	r.Get(apiPrefix+"/cli/binaries/{filename}", s.handleCLIBinaryDownload)
 
 	// Cities
 	r.Get(apiPrefix+"/cities", s.handleGetCities)
@@ -1191,62 +1225,116 @@ func validAPIVersion(version string) bool {
 
 func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := r.RemoteAddr
-		if host, _, err := net.SplitHostPort(ip); err == nil {
-			ip = host
-		}
 		now := time.Now()
 		class, classRule := requestRateRule(r, s.cfg.Server.RateLimit)
 		globalLimit := s.cfg.Server.RateLimit.GlobalBurst
 		if globalLimit <= 0 {
 			globalLimit = globalRequestsPerMinute
 		}
-		s.rateMu.Lock()
-		globalKey := ip + "|global"
-		classKey := ip + "|" + class
-		globalBucket := currentRateBucket(s.rateBuckets[globalKey], now, time.Minute)
-		classBucket := currentRateBucket(s.rateBuckets[classKey], now, time.Duration(classRule.Window)*time.Second)
-		if len(s.rateBuckets) >= 200000 && s.rateBuckets[globalKey].window.IsZero() {
-			for key, candidate := range s.rateBuckets {
-				if now.Sub(candidate.window) >= time.Minute {
-					delete(s.rateBuckets, key)
-				}
-			}
-			if len(s.rateBuckets) >= 200000 {
-				s.rateMu.Unlock()
-				metrics.RateLimitBlocked.WithLabelValues("global").Inc()
-				w.Header().Set("Retry-After", "60")
-				s.respondError(w, http.StatusTooManyRequests, "RATE_LIMITED", i18n.Translate(i18n.LangFromRequest(r), "api_errors.tracking_capacity"))
-				return
-			}
+		identity := s.rateLimitIdentity(r)
+		globalOK, globalErr := s.allowWeightedRequest(r.Context(), identity, "global", time.Minute, globalLimit, now)
+		classOK, classErr := true, error(nil)
+		if class != "reports" {
+			classOK, classErr = s.allowWeightedRequest(r.Context(), identity, class, time.Duration(classRule.Window)*time.Second, classRule.Requests, now)
 		}
-		if globalBucket.count >= globalLimit {
-			s.rateMu.Unlock()
+		if globalErr != nil || classErr != nil {
+			slog.Error("rate_limit.persistence_failed", "class", class)
+			w.Header().Set("Retry-After", "60")
+			s.respondError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"))
+			return
+		}
+		if !globalOK {
 			metrics.RateLimitBlocked.WithLabelValues("global").Inc()
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(time.Until(globalBucket.window.Add(time.Minute)).Seconds()))))
+			s.auditRateLimit(r.Context(), r, "global", globalLimit)
+			w.Header().Set("Retry-After", "60")
 			s.respondError(w, http.StatusTooManyRequests, "RATE_LIMITED", i18n.Translate(i18n.LangFromRequest(r), "api_errors.rate_limited"))
 			return
 		}
-		if classBucket.count >= classRule.Requests {
-			s.rateMu.Unlock()
+		if !classOK {
 			metrics.RateLimitBlocked.WithLabelValues(class).Inc()
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(time.Until(classBucket.window.Add(time.Duration(classRule.Window)*time.Second)).Seconds()))))
+			s.auditRateLimit(r.Context(), r, class, classRule.Requests)
+			w.Header().Set("Retry-After", strconv.Itoa(classRule.Window))
 			s.respondError(w, http.StatusTooManyRequests, "RATE_LIMITED", i18n.Translate(i18n.LangFromRequest(r), "api_errors.rate_limited"))
 			return
 		}
-		globalBucket.count++
-		classBucket.count++
-		s.rateBuckets[globalKey] = globalBucket
-		s.rateBuckets[classKey] = classBucket
-		s.rateMu.Unlock()
 		metrics.RateLimitRequests.WithLabelValues(class, "allowed").Inc()
 		next.ServeHTTP(w, r)
 	})
 }
 
+func (s *Server) auditRateLimit(ctx context.Context, r *http.Request, class string, limit int) {
+	details, err := json.Marshal(map[string]any{"endpoint": r.URL.Path, "limit": limit, "class": class})
+	if err != nil {
+		return
+	}
+	if err := s.store.WriteExcluded(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO audit_log (level, category, action, actor_ip, target_type, target_id, details, success) VALUES ('warning', 'security', 'security.rate_limit_exceeded', ?, 'endpoint', ?, ?, 0)`, s.rateLimitActor(r), r.URL.Path, string(details))
+		return err
+	}); err != nil {
+		slog.Warn("security.rate_limit_audit_failed", "class", class, "error", err)
+	}
+}
+
+func canonicalRateIdentity(r *http.Request) string {
+	if address, ok := normalizeAddress(contactClientIP(r)); ok {
+		return address.Unmap().WithZone("").String()
+	}
+	return "unknown"
+}
+
+type torCircuitRateIdentityKey struct{}
+
+func (s *Server) rateLimitIdentity(r *http.Request) string {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		if _, _, valid := s.resolveBearerToken(r, false); valid {
+			return "token:" + parts[1]
+		}
+	}
+	return s.rateLimitActor(r)
+}
+
+func (s *Server) rateLimitActor(r *http.Request) string {
+	if circuitID, ok := r.Context().Value(torCircuitRateIdentityKey{}).(string); ok && circuitID != "" {
+		return "tor:" + circuitID
+	}
+	if host := s.overlayRequestHost(r); host != "" {
+		if identity := overlayRateIdentity(host); identity != "" {
+			return identity
+		}
+	}
+	return canonicalRateIdentity(r)
+}
+
+func overlayRateIdentity(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	switch {
+	case strings.HasSuffix(host, ".onion"):
+		return "tor"
+	case strings.HasSuffix(host, ".i2p"):
+		return "i2p"
+	default:
+		return ""
+	}
+}
+
+func (s *Server) allowWeightedRequest(ctx context.Context, identity, class string, window time.Duration, limit int, now time.Time) (bool, error) {
+	secret, err := s.installationSecret(ctx)
+	if err != nil {
+		return false, err
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(identity + "\x00" + class))
+	key := hex.EncodeToString(mac.Sum(nil))
+	return s.store.AllowWeightedRate(ctx, key, now, window, limit)
+}
+
 func requestRateRule(r *http.Request, limits config.RateLimitConfig) (string, config.RateLimitRule) {
 	if r.URL.Path == "/healthz" || strings.HasSuffix(r.URL.Path, "/server/healthz") {
 		return "health", configuredRateRule(limits.Health, config.RateLimitRule{Requests: requestsPerMinute, Window: 60})
+	}
+	if strings.Contains(r.URL.Path, "/server/reports/") {
+		return "reports", config.RateLimitRule{Requests: 60, Window: 60}
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 		return "read", configuredRateRule(limits.Read, config.RateLimitRule{Requests: requestsPerMinute, Window: 60})
@@ -1262,13 +1350,6 @@ func configuredRateRule(rule, fallback config.RateLimitRule) config.RateLimitRul
 		rule.Window = fallback.Window
 	}
 	return rule
-}
-
-func currentRateBucket(bucket rateBucket, now time.Time, window time.Duration) rateBucket {
-	if bucket.window.IsZero() || now.Sub(bucket.window) >= window {
-		return rateBucket{window: now}
-	}
-	return bucket
 }
 
 // realIPMiddleware rewrites r.RemoteAddr with the client IP resolved from
@@ -1474,65 +1555,34 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-XSS-Protection", "1; mode=block")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
-		w.Header().Set("Origin-Agent-Cluster", "?1")
-		w.Header().Set("Cross-Origin-Opener-Policy", "unsafe-none")
-		w.Header().Set("Cross-Origin-Embedder-Policy", "unsafe-none")
-		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-		w.Header().Set("Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=(), attribution-reporting=(), browsing-topics=(), autoplay=(self), encrypted-media=(self), fullscreen=(self), payment=(self), picture-in-picture=(self), publickey-credentials-get=(self), storage-access=(self)")
-		if s.requestUsesHTTPS(r) {
-			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
+		headers := s.cfg.Web.Headers
+		if value := configuredHeaderValue(headers.CrossDomainPolicies, []string{"none", "master-only", "by-content-type", "all"}, "none"); value != "" {
+			w.Header().Set("X-Permitted-Cross-Domain-Policies", value)
 		}
-		if !s.contactRequestOnPrivateNetwork(r) {
-			w.Header().Set("Content-Security-Policy", s.contentSecurityPolicy(r))
+		if headers.OriginAgentCluster {
+			w.Header().Set("Origin-Agent-Cluster", "?1")
 		}
+		w.Header().Set("Cross-Origin-Opener-Policy", configuredHeaderValue(headers.COOP, []string{"unsafe-none", "same-origin", "same-origin-allow-popups"}, "unsafe-none"))
+		w.Header().Set("Cross-Origin-Embedder-Policy", configuredHeaderValue(headers.COEP, []string{"unsafe-none", "require-corp", "credentialless"}, "unsafe-none"))
+		w.Header().Set("Cross-Origin-Resource-Policy", configuredHeaderValue(headers.CORP, []string{"same-site", "same-origin", "cross-origin"}, "cross-origin"))
+		if value := strings.ToLower(strings.TrimSpace(headers.DNSPrefetchControl)); value == "on" || value == "off" {
+			w.Header().Set("X-DNS-Prefetch-Control", value)
+		}
+		w.Header().Set("Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=(), autoplay=(self), encrypted-media=(self), fullscreen=(self), payment=(self), picture-in-picture=(self), publickey-credentials-get=(self), storage-access=(self)")
+		s.applyReportingHeaders(w, r)
+		if s.requestUsesHTTPS(r) && s.cfg.Web.HSTS.Enabled && s.cfg.Web.HSTS.MaxAgeSeconds > 0 {
+			value := fmt.Sprintf("max-age=%d", s.cfg.Web.HSTS.MaxAgeSeconds)
+			if s.cfg.Web.HSTS.IncludeSubdomains {
+				value += "; includeSubDomains"
+			}
+			if s.cfg.Web.HSTS.Preload {
+				value += "; preload"
+			}
+			w.Header().Set("Strict-Transport-Security", value)
+		}
+		s.applyCSPHeader(w, r)
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) contentSecurityPolicy(r *http.Request) string {
-	policy := []string{"default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "font-src 'self' https:", "connect-src 'self'", "media-src 'self' blob:", "worker-src 'self' blob:", "manifest-src 'self'", "frame-src 'self'", "frame-ancestors 'self'", "base-uri 'self'", "form-action 'self'", "object-src 'none'"}
-	connectSources := make([]string, 0)
-	trackingScripts, trackingConnects, trackingImages := s.trackingCSPHosts()
-	connectSources = append(connectSources, trackingConnects...)
-	for _, origin := range s.cfg.Server.CORS.AllowedOrigins {
-		if parsed, ok := parseCORSOrigin(origin); ok {
-			connectSources = append(connectSources, parsed)
-		}
-	}
-	for _, domain := range configuredDomains() {
-		if parsed, ok := parseCORSOrigin("https://" + domain); ok {
-			connectSources = append(connectSources, parsed)
-		}
-	}
-	if learned := s.proxyLearnedOrigin(r); learned != "" {
-		connectSources = append(connectSources, learned)
-	}
-	for index := range policy {
-		if strings.HasPrefix(policy[index], "script-src ") && len(trackingScripts) > 0 {
-			policy[index] += " " + strings.Join(trackingScripts, " ")
-		}
-		if strings.HasPrefix(policy[index], "img-src ") && len(trackingImages) > 0 {
-			policy[index] += " " + strings.Join(trackingImages, " ")
-		}
-		if strings.HasPrefix(policy[index], "connect-src ") && len(connectSources) > 0 {
-			policy[index] += " " + strings.Join(connectSources, " ")
-		}
-	}
-	provider := strings.ToLower(s.cfg.Server.Pages.Contact.Captcha)
-	switch provider {
-	case "recaptcha":
-		policy[1] += " https://www.google.com https://www.gstatic.com"
-		policy[9] += " https://www.google.com"
-	case "hcaptcha":
-		policy[1] += " https://js.hcaptcha.com https://*.hcaptcha.com"
-		policy[9] += " https://*.hcaptcha.com"
-	}
-	if s.requestUsesHTTPS(r) {
-		policy = append(policy, "upgrade-insecure-requests")
-	}
-	policy = append(policy, "report-to default", "report-uri "+s.baseURL+"/api/"+s.cfg.Server.APIVersion+"/server/reports/csp")
-	return strings.Join(policy, "; ")
 }
 
 // Response helpers
@@ -1734,12 +1784,16 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		response.Status = "shutting_down"
 		response.Maintenance = nil
 	}
+	if s.cfg.Server.Token != "" && !config.ValidOperatorToken(s.cfg.Server.Token) && response.Status != "unhealthy" && response.Status != "maintenance" && response.Status != "shutting_down" {
+		response.Status = "degraded"
+		response.DegradedReasons = appendHealthDegradedReason(response.DegradedReasons, "server_token_invalid")
+	}
 	statusCode := healthHTTPStatus(response.Status)
 	if strings.Contains(r.Header.Get("Accept"), "text/plain") {
 		if isAPIHealthPath(r.URL.Path, s.cfg.Server.APIVersion) {
-			s.respondTextStatus(w, statusCode, healthAPIText(response, lang))
+			s.respondTextStatus(w, statusCode, healthAPIText(r, response, lang))
 		} else {
-			s.respondTextStatus(w, statusCode, healthFrontendText(response, lang))
+			s.respondTextStatus(w, statusCode, healthFrontendText(r, response, lang))
 		}
 		return
 	}
@@ -1762,26 +1816,35 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 			{Label: i18n.Translate(lang, "health.requests_24h"), Value: formatHealthCountLocale(response.Stats.Requests24h, lang)},
 			{Label: i18n.Translate(lang, "health.active_connections"), Value: formatHealthCountLocale(response.Stats.ActiveConnections, lang)},
 		}
+		buildDateText, buildDateISO := localizedTimestamp(r, response.Build.Date, lang)
+		maintenanceSinceText := ""
+		if response.Maintenance != nil {
+			maintenanceSinceText, _ = localizedTimestamp(r, response.Maintenance.Since, lang)
+		}
 		s.renderPage(w, r, "healthz.tmpl", map[string]interface{}{
-			"Title":              response.Project.Name + " - " + i18n.Translate(lang, "health.title"),
-			"ProjectName":        response.Project.Name,
-			"ProjectTagline":     response.Project.Tagline,
-			"ProjectDescription": response.Project.Description,
-			"Status":             healthValueText(lang, response.Status),
-			"StatusClass":        healthStatusClass(response.Status),
-			"StatusIcon":         healthStatusIcon(response.Status),
-			"Version":            response.Version,
-			"GoVersion":          response.GoVersion,
-			"BuildCommit":        response.Build.Commit,
-			"BuildDate":          response.Build.Date,
-			"Uptime":             humanDuration(uptimeDuration(response.Uptime), lang),
-			"Mode":               healthModeText(lang, response.Mode),
-			"Timestamp":          response.Timestamp,
-			"TimestampText":      response.Timestamp.Format("January 02, 2006 at 15:04:05 MST"),
-			"Features":           features,
-			"Checks":             checks,
-			"Statistics":         stats,
-			"Health":             response,
+			"Title":                response.Project.Name + " - " + i18n.Translate(lang, "health.title"),
+			"ProjectName":          response.Project.Name,
+			"ProjectTagline":       response.Project.Tagline,
+			"ProjectDescription":   response.Project.Description,
+			"Status":               healthValueText(lang, response.Status),
+			"StatusClass":          healthStatusClass(response.Status),
+			"StatusIcon":           healthStatusIcon(response.Status),
+			"Version":              response.Version,
+			"GoVersion":            response.GoVersion,
+			"BuildCommit":          response.Build.Commit,
+			"BuildDate":            response.Build.Date,
+			"BuildDateText":        buildDateText,
+			"BuildDateISO":         buildDateISO,
+			"Uptime":               humanDuration(uptimeDuration(response.Uptime), lang),
+			"Mode":                 healthModeText(lang, response.Mode),
+			"Timestamp":            response.Timestamp,
+			"TimestampText":        i18n.FormatTime(r, response.Timestamp, lang),
+			"TimestampISO":         response.Timestamp.UTC().Format(time.RFC3339),
+			"MaintenanceSinceText": maintenanceSinceText,
+			"Features":             features,
+			"Checks":               checks,
+			"Statistics":           stats,
+			"Health":               response,
 		})
 		return
 	}
@@ -1961,18 +2024,19 @@ func isAPIHealthPath(requestPath, version string) bool {
 	return requestPath == "/api/healthz" || requestPath == "/api/"+version+"/server/healthz"
 }
 
-func healthFrontendText(response HealthResponse, lang string) string {
+func healthFrontendText(r *http.Request, response HealthResponse, lang string) string {
 	checked := response.Timestamp
+	buildDate, _ := localizedTimestamp(r, response.Build.Date, lang)
 	var output strings.Builder
-	fmt.Fprintf(&output, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s\n  %s: %s\n  %s: %s\n\n%s\n",
+	fmt.Fprintf(&output, "%s - %s\n\n%s: %s\n%s%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s\n  %s: %s\n  %s: %s\n\n%s\n",
 		response.Project.Name, response.Project.Tagline,
-		i18n.Translate(lang, "health.status"), healthValueText(lang, response.Status),
-		i18n.Translate(lang, "health.version"), response.Version,
-		i18n.Translate(lang, "health.build"), response.Build.Commit, response.Build.Date,
+		i18n.Translate(lang, "health.status"), healthValueText(lang, response.Status), healthDegradedReasonsText(response),
+		 i18n.Translate(lang, "health.version"), response.Version,
+		i18n.Translate(lang, "health.build"), response.Build.Commit, buildDate,
 		i18n.Translate(lang, "health.go_version"), response.GoVersion,
 		i18n.Translate(lang, "health.uptime"), humanDuration(uptimeDuration(response.Uptime), lang),
 		i18n.Translate(lang, "health.mode"), healthModeText(lang, response.Mode),
-		i18n.Translate(lang, "health.checked"), checked.UTC().Format(time.RFC3339),
+		i18n.Translate(lang, "health.checked"), i18n.FormatTime(r, checked, lang),
 		i18n.Translate(lang, "health.features"), i18n.Translate(lang, "health.tor"),
 		healthFeatureText(response.Features.Tor.Status, response.Features.Tor.Hostname, lang),
 		i18n.Translate(lang, "health.i2p"), healthFeatureText(response.Features.I2P.Status, response.Features.I2P.Hostname, lang),
@@ -1990,11 +2054,12 @@ func healthFrontendText(response HealthResponse, lang string) string {
 	return output.String()
 }
 
-func healthAPIText(response HealthResponse, lang string) string {
+func healthAPIText(r *http.Request, response HealthResponse, lang string) string {
+	buildDate, _ := localizedTimestamp(r, response.Build.Date, lang)
 	var output strings.Builder
-	fmt.Fprintf(&output, "project.name: %s\nproject.tagline: %s\nproject.description: %s\nstatus: %s\nversion: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\nuptime: %s\nmode: %s\ntimestamp: %s\n",
-		response.Project.Name, response.Project.Tagline, response.Project.Description, healthValueText(lang, response.Status), response.Version,
-		response.GoVersion, response.Build.Commit, response.Build.Date, response.Uptime, healthModeText(lang, response.Mode), response.Timestamp.Format(time.RFC3339))
+	fmt.Fprintf(&output, "project.name: %s\nproject.tagline: %s\nproject.description: %s\nstatus: %s\n%sversion: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\nuptime: %s\nmode: %s\ntimestamp: %s\n",
+		response.Project.Name, response.Project.Tagline, response.Project.Description, healthValueText(lang, response.Status), healthDegradedReasonsText(response), response.Version,
+		response.GoVersion, response.Build.Commit, buildDate, response.Uptime, healthModeText(lang, response.Mode), i18n.FormatTime(r, response.Timestamp, lang))
 	fmt.Fprintf(&output, "features.tor: %s\n", healthFeatureText(response.Features.Tor.Status, response.Features.Tor.Hostname, lang))
 	fmt.Fprintf(&output, "features.i2p: %s", healthFeatureText(response.Features.I2P.Status, response.Features.I2P.Hostname, lang))
 	if response.Features.I2P.Provider != "" && response.Features.I2P.Provider != "none" {
@@ -2012,6 +2077,22 @@ func healthAPIText(response HealthResponse, lang string) string {
 	fmt.Fprintf(&output, "stats.requests_total: %d\nstats.requests_24h: %d\nstats.active_connections: %d\n",
 		response.Stats.RequestsTotal, response.Stats.Requests24h, response.Stats.ActiveConnections)
 	return output.String()
+}
+
+func healthDegradedReasonsText(response HealthResponse) string {
+	if len(response.DegradedReasons) == 0 {
+		return ""
+	}
+	return "degraded_reasons: " + strings.Join(response.DegradedReasons, ", ") + "\n"
+}
+
+func appendHealthDegradedReason(reasons []string, reason string) []string {
+	for _, existing := range reasons {
+		if existing == reason {
+			return reasons
+		}
+	}
+	return append(reasons, reason)
 }
 
 func uptimeDuration(value string) time.Duration {
@@ -2355,18 +2436,12 @@ func (s *Server) handleRandomCityTxt(w http.ResponseWriter, r *http.Request) {
 // Web handlers
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
+	homepage := s.homepageData(r)
 	if acceptsMediaType(r.Header.Get("Accept"), "application/json") {
-		s.respondSuccess(w, map[string]interface{}{
-			"total_cities": s.citySvc.Count(), "total_countries": s.citySvc.CountryCount(), "version": s.version, "data_source": "GeoNames",
-		}, 0)
+		s.respondSuccess(w, homepage, 0)
 		return
 	}
-	s.renderPage(w, r, "home.tmpl", map[string]interface{}{
-		"Version":        s.version,
-		"TotalCities":    s.citySvc.Count(),
-		"TotalCountries": s.citySvc.CountryCount(),
-		"ReturnTo":       r.URL.RequestURI(),
-	})
+	s.renderPage(w, r, "home.tmpl", map[string]interface{}{"Homepage": homepage, "Title": homepage.Title, "ReturnTo": r.URL.RequestURI()})
 }
 
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
@@ -2430,7 +2505,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	if acceptsMediaType(r.Header.Get("Accept"), "application/json") {
 		if searchType == "zip" {
 			if s.zipSvc == nil {
-				s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", "US postal data is unavailable")
+				s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", i18n.Translate(i18n.LangFromRequest(r), "search.zip_unavailable"))
 				return
 			}
 			if record, ok := data["ZIPRecord"]; ok {
@@ -2523,6 +2598,12 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, name string,
 	data["BrandTitle"] = s.brandTitle()
 	data["LogoURL"] = s.imageURL("logo", r)
 	data["HasAccent"] = s.cfg.Web.UI.Accent != ""
+	data["RuntimeCSSURL"] = s.runtimeCSSURL()
+	data["SwaggerThemeCSSURL"] = s.generatedCSSURL("swagger-theme.css", swaggertheme.ThemeCSS())
+	data["GraphQLThemeCSSURL"] = s.generatedCSSURL("graphql-theme.css", graphql.ThemeCSS())
+	data["ToastDuration"] = s.cfg.Server.Notifications.WebUI.Duration
+	data["ToastWarningDuration"] = s.cfg.Server.Notifications.WebUI.WarningDuration
+	data["ToastPosition"] = s.cfg.Server.Notifications.WebUI.Position
 	data["CurrentPath"] = r.URL.Path
 	data["APIBase"] = strings.TrimSuffix(s.baseURL, "/") + "/api/" + s.cfg.Server.APIVersion
 	data["Theme"] = themePreference(r)
@@ -2580,7 +2661,38 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, name string,
 		s.renderError(w, r, http.StatusInternalServerError, "This page is temporarily unavailable.")
 		return
 	}
+	if s.publicOfflineCacheEligible(r, name, data) {
+		w.Header().Set("X-Offline-Cache", "public")
+		variant, _ := json.Marshal(map[string]string{
+			"theme": themePreference(r), "lang": i18n.LangFromRequest(r), "consent": requestCookieValue(r, "cookie_consent"),
+		})
+		w.Header().Set("X-Offline-Variant", base64.RawURLEncoding.EncodeToString(variant))
+	}
 	writeHTMLResponse(w, r, http.StatusOK, []byte(shared))
+}
+
+func requestCookieValue(r *http.Request, name string) string {
+	if cookie, err := r.Cookie(name); err == nil {
+		return cookie.Value
+	}
+	return ""
+}
+
+func (s *Server) publicOfflineCacheEligible(r *http.Request, templateName string, data map[string]interface{}) bool {
+	if r == nil || templateName == "" {
+		return false
+	}
+	if _, err := r.Cookie(s.ownerCookieName()); err == nil {
+		return false
+	}
+	switch r.URL.Path {
+	case "/server/about", "/server/help", "/server/security", "/server/security/policy", "/server/security/thanks", "/server/terms", "/server/dpo":
+		return true
+	case "/server/privacy":
+		return templateName == "public-page.tmpl" && !s.cfg.Server.Privacy.Data.Sold
+	default:
+		return false
+	}
 }
 
 func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int, message string) {
@@ -2603,6 +2715,13 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int,
 	data["LogoURL"] = s.imageURL("logo", r)
 	data["CurrentPath"] = r.URL.Path
 	data["HasAccent"] = s.cfg.Web.UI.Accent != ""
+	data["BaseURL"] = strings.TrimSuffix(s.baseURL, "/")
+	data["RuntimeCSSURL"] = s.runtimeCSSURL()
+	data["SwaggerThemeCSSURL"] = s.generatedCSSURL("swagger-theme.css", swaggertheme.ThemeCSS())
+	data["GraphQLThemeCSSURL"] = s.generatedCSSURL("graphql-theme.css", graphql.ThemeCSS())
+	data["ToastDuration"] = s.cfg.Server.Notifications.WebUI.Duration
+	data["ToastWarningDuration"] = s.cfg.Server.Notifications.WebUI.WarningDuration
+	data["ToastPosition"] = s.cfg.Server.Notifications.WebUI.Position
 	data["SEOHead"] = s.seoHead(r, r.URL.Path, "Error", message)
 	content, err := templateFS.ReadFile("template/page/error.tmpl")
 	if err == nil {
@@ -2644,26 +2763,15 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int,
 }
 
 func writeFallbackError(w http.ResponseWriter, r *http.Request, status int) {
-	lang := i18n.LangFromRequest(r)
-	translationKey := errorTranslationKey(status)
-	if translationKey == "" {
-		if status >= 400 && status < 500 {
-			translationKey = "errors.bad_request"
-		} else {
-			translationKey = "errors.server_error"
-		}
-	}
-	statusText := i18n.Translate(lang, translationKey)
-	message := i18n.Translate(lang, "errors.page_unavailable")
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(APIResponse{Success: false, Error: fallbackErrorCode(status), Message: message})
+		_ = json.NewEncoder(w).Encode(APIResponse{Success: false, Error: fallbackErrorCode(status), Message: http.StatusText(status)})
 		return
 	}
-	w.Header().Set("Content-Language", lang)
-	body := fmt.Sprintf(`<!doctype html><html lang="%s" dir="%s"><head><meta charset="utf-8"><title>%d %s</title></head><body><main><h1>%d</h1><h2>%s</h2><p>%s</p></main></body></html>`, template.HTMLEscapeString(lang), i18n.Direction(lang), status, template.HTMLEscapeString(statusText), status, template.HTMLEscapeString(statusText), template.HTMLEscapeString(message))
-	writeHTMLResponse(w, r, status, []byte(body))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%d %s</title></head><body><main><h1>%d %s</h1><p><a href="/">Home</a></p></main></body></html>`, status, http.StatusText(status), status, http.StatusText(status))
 }
 
 func fallbackErrorCode(status int) string {
@@ -2739,6 +2847,7 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 	sw := `const BASE = ` + string(baseURL) + `;
 const CACHE_VERSION = ` + string(stamp) + `;
 const CACHE_NAME = "citylist-cache-" + CACHE_VERSION;
+let OFFLINE_VARIANT = { theme: "dark", lang: "en", consent: "" };
 const PRECACHE_ASSETS = [
   BASE + "/static/css/common.css?v=" + encodeURIComponent(CACHE_VERSION),
   BASE + "/static/css/components.css?v=" + encodeURIComponent(CACHE_VERSION),
@@ -2760,7 +2869,33 @@ self.addEventListener("activate", (event) => {
 });
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+  if (event.data?.type === "CITYLIST_VARIANT") {
+    const variant = event.data.variant || {};
+    OFFLINE_VARIANT = {
+      theme: String(variant.theme || "dark").slice(0, 16),
+      lang: String(variant.lang || "en").slice(0, 32),
+      consent: String(variant.consent || "").slice(0, 128)
+    };
+  }
 });
+function navigationCacheKey(request, variant = OFFLINE_VARIANT) {
+  const url = new URL(request.url);
+  url.searchParams.set("__citylist_theme", variant.theme || "dark");
+  url.searchParams.set("__citylist_lang", variant.lang || "en");
+  url.searchParams.set("__citylist_consent", variant.consent || "");
+  return new Request(url.href, { method: "GET", headers: request.headers });
+}
+async function deleteNavigationCache(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const target = new URL(request.url);
+  for (const key of await cache.keys()) {
+    const candidate = new URL(key.url);
+    candidate.searchParams.delete("__citylist_theme");
+    candidate.searchParams.delete("__citylist_lang");
+    candidate.searchParams.delete("__citylist_consent");
+    if (candidate.href === target.href) await cache.delete(key);
+  }
+}
 function withTimeout(promise, milliseconds) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("navigation timeout")), milliseconds);
@@ -2791,13 +2926,29 @@ function offlineFallbackResponse() {
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith(BASE + "/api/")) return;
+  if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname === BASE + "/api" || url.pathname.startsWith(BASE + "/api/") || url.pathname === BASE + "/graphql" || url.pathname === BASE + "/mcp") return;
   if (request.mode === "navigate") {
-    event.respondWith(withTimeout(fetch(request), NAV_TIMEOUT_MS).then((response) => {
-      if (!response.ok || response.redirected) throw new Error("navigation returned an error or redirect");
-      event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone())));
+    event.respondWith(withTimeout(fetch(request), NAV_TIMEOUT_MS).then(async (response) => {
+      if (response.ok && !response.redirected && response.headers.get("X-Offline-Cache") === "public") {
+	        let variant = OFFLINE_VARIANT;
+	        try {
+	          const encodedVariant = response.headers.get("X-Offline-Variant");
+	          if (encodedVariant) variant = JSON.parse(atob(encodedVariant.replace(/-/g, "+").replace(/_/g, "/")));
+	        } catch {
+	          variant = OFFLINE_VARIANT;
+	        }
+	        await caches.open(CACHE_NAME).then((cache) => cache.put(navigationCacheKey(request, variant), response.clone()));
+      } else {
+        await deleteNavigationCache(request);
+      }
       return response;
-    }).catch(async () => (await caches.match(request)) || offlineFallbackResponse()));
+    }).catch(async () => {
+      try {
+        return await caches.match(navigationCacheKey(request)) || await offlineFallbackResponse();
+      } catch {
+        return offlineFallbackResponse();
+      }
+    }).catch(() => new Response("Service unavailable", { status: 503, statusText: "Service Unavailable", headers: { "Content-Type": "text/plain; charset=utf-8" } })));
     return;
   }
   if (url.pathname.startsWith(BASE + "/static/")) {
@@ -2807,7 +2958,7 @@ self.addEventListener("fetch", (event) => {
     })).catch(() => new Response("", { status: 504, statusText: "Gateway Timeout" })));
     return;
   }
-  event.respondWith(fetch(request).catch(async () => (await caches.match(request)) || new Response("", { status: 504, statusText: "Gateway Timeout" })));
+  event.respondWith(fetch(request).catch(async () => (await caches.match(request)) || new Response("", { status: 504, statusText: "Gateway Timeout" })).catch(() => new Response("", { status: 504, statusText: "Gateway Timeout" })));
 });`
 	w.Header().Set("Content-Type", "application/javascript")
 	_, _ = w.Write([]byte(sw))
@@ -2854,7 +3005,7 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	apiPrefix := "/api/" + s.cfg.Server.APIVersion
 	lang := i18n.LangFromRequest(r)
-	paths := openAPIPaths(s.router, apiPrefix, lang)
+	paths := openAPIPaths(s.router, apiPrefix, lang, s.cfg.CLI.BinaryDownload.RequireAuth)
 	description := i18n.Translate(lang, "swagger.description")
 	if s.zipSvc == nil {
 		description = i18n.Translate(lang, "pages.about.description")
@@ -2871,6 +3022,9 @@ func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 		},
 		"paths": paths,
 		"components": map[string]interface{}{
+			"securitySchemes": map[string]interface{}{
+				"BearerAuth": map[string]string{"type": "http", "scheme": "bearer"},
+			},
 			"schemas": map[string]interface{}{
 				"ErrorResponse": map[string]interface{}{
 					"type":        "object",
@@ -2887,7 +3041,7 @@ func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	s.respondJSON(w, http.StatusOK, spec)
 }
 
-func openAPIPaths(router *chi.Mux, apiPrefix, lang string) map[string]interface{} {
+func openAPIPaths(router *chi.Mux, apiPrefix, lang string, cliBinaryAuth bool) map[string]interface{} {
 	paths := make(map[string]interface{})
 	_ = chi.Walk(router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		if strings.Contains(route, "*") || isInternalRoutePath(route) ||
@@ -2915,8 +3069,38 @@ func openAPIPaths(router *chi.Mux, apiPrefix, lang string) map[string]interface{
 		for code, definition := range openAPIErrorResponses(lang) {
 			responses[code] = definition
 		}
+		graphqlGET := methodName == "get" && (strings.HasSuffix(route, "/server/graphql") || route == "/api/graphql")
+		if graphqlGET {
+			responses["422"] = map[string]interface{}{
+				"description": "Missing required GraphQL query parameter",
+				"content": map[string]interface{}{
+					"application/graphql-response+json": map[string]interface{}{
+						"schema": map[string]interface{}{
+							"type":     "object",
+							"required": []string{"errors"},
+							"properties": map[string]interface{}{
+								"errors": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object", "required": []string{"message"}, "properties": map[string]interface{}{"message": map[string]string{"type": "string"}}}},
+							},
+						},
+					},
+				},
+			}
+		}
 		operation := map[string]interface{}{
 			"summary": description, "description": description, "responses": responses,
+		}
+		if strings.TrimPrefix(route, apiPrefix) == "/cli/binaries/{filename}" && methodName == "get" {
+			responses["200"] = map[string]interface{}{
+				"description": i18n.Translate(lang, "swagger.success"),
+				"content": map[string]interface{}{
+					"application/octet-stream": map[string]interface{}{
+						"schema": map[string]string{"type": "string", "format": "binary"},
+					},
+				},
+			}
+			if cliBinaryAuth {
+				operation["security"] = []map[string][]string{{"BearerAuth": {}}}
+			}
 		}
 		if parameters := openAPIParameters(route, methodName, apiPrefix, lang); len(parameters) > 0 {
 			operation["parameters"] = parameters
@@ -2938,6 +3122,9 @@ func openAPIPaths(router *chi.Mux, apiPrefix, lang string) map[string]interface{
 					},
 				},
 			}
+		}
+		if methodName == "post" && strings.TrimPrefix(route, apiPrefix) == "/server/reports/{name}" {
+			openAPIReportOperation(operation)
 		}
 		item[methodName] = operation
 		return nil
@@ -2961,6 +3148,10 @@ func openAPIEndpointKey(route, apiPrefix string) string {
 		return "auth_check"
 	case strings.HasSuffix(path, "/server/healthz") || path == "/healthz":
 		return "health_check"
+	case path == "/cli/binaries/{filename}":
+		return "cli_binary_download"
+	case path == "/server/reports/{name}":
+		return "server_reports"
 	case path == "/cities/search":
 		return "cities_search"
 	case path == "/cities/country/{code}":
@@ -3027,7 +3218,7 @@ func openAPIParameters(route, methodName, apiPrefix, lang string) []map[string]i
 	if methodName == "get" && (strings.HasSuffix(path, "/server/graphql") || path == "/api/graphql") {
 		for _, name := range []string{"query", "variables", "operationName"} {
 			params = append(params, map[string]interface{}{
-				"in": "query", "name": name, "required": false,
+				"in": "query", "name": name, "required": name == "query",
 				"description": "GraphQL query parameter",
 				"schema":      map[string]string{"type": "string"},
 			})

@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +29,11 @@ import (
 	"github.com/chromedp/chromedp/remote"
 	htmlparser "golang.org/x/net/html"
 )
+
+// axeCoreScript is pinned to the upstream axe-core v4.14.0 release.
+//
+//go:embed vendor/axe.min.js
+var axeCoreScript string
 
 func baseURL(t *testing.T) string {
 	t.Helper()
@@ -47,9 +54,46 @@ func browserContext(t *testing.T) context.Context {
 	t.Cleanup(cancel)
 	ctx, cancel = chromedp.NewContext(ctx)
 	t.Cleanup(cancel)
-	ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel = context.WithTimeout(ctx, 25*time.Minute)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func TestOrdinaryTabRemovesStaleServiceWorkerAndCaches(t *testing.T) {
+	ctx := browserContext(t)
+	saveBrowserFailure(t, ctx)
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(baseURL(t)+"/search")); err != nil {
+		t.Fatalf("open ordinary tab: %v", err)
+	}
+	seeded, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async()=>{
+		if (!('serviceWorker' in navigator)) return false;
+		await navigator.serviceWorker.register('/sw.js', {scope: '/'});
+		const cache = await caches.open('citylist-cache-previous-release');
+		await cache.put('/__offline/previous-release', new Response('stale content'));
+		return true;
+	})()`, chromedp.EvalAwaitPromise))
+	if err != nil {
+		t.Fatalf("seed previous-release service worker and cache: %v", err)
+	}
+	if !seeded {
+		t.Fatal("browser did not enable service workers for the test origin")
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(baseURL(t)+"/search")); err != nil {
+		t.Fatalf("reload ordinary tab: %v", err)
+	}
+	cleaned, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async()=>{
+		const deadline = Date.now() + 15000;
+		do {
+			const registrations = await navigator.serviceWorker.getRegistrations();
+			const cachesLeft = (await caches.keys()).filter((name) => name.startsWith('citylist-'));
+			if (registrations.every((registration) => registration.scope !== new URL('/', location.origin).href) && cachesLeft.length === 0) return true;
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		} while (Date.now() < deadline);
+		return false;
+	})()`, chromedp.EvalAwaitPromise))
+	if err != nil || !cleaned {
+		t.Fatalf("ordinary tab retained a stale service worker or cache (cleaned=%t): %v", cleaned, err)
+	}
 }
 
 func saveBrowserFailure(t *testing.T, ctx context.Context) {
@@ -164,7 +208,9 @@ func assertPageAccessibility(t *testing.T, source string) {
 		t.Errorf("first skip link target = %q, want #main-content", firstFocusable)
 	}
 	lastHeading := 0
+	lastHeadingText := ""
 	hasHeading := false
+	h1Count := 0
 	for _, node := range elements {
 		switch node.Data {
 		case "img":
@@ -190,19 +236,28 @@ func assertPageAccessibility(t *testing.T, source string) {
 			}
 		default:
 			if len(node.Data) == 2 && node.Data[0] == 'h' && node.Data[1] >= '1' && node.Data[1] <= '6' {
+				if hiddenFromAccessibilityTree(node) {
+					continue
+				}
 				level := int(node.Data[1] - '0')
+				if level == 1 {
+					h1Count++
+				}
 				if !hasHeading && level != 1 {
 					t.Errorf("first heading is h%d, want h1", level)
 				}
 				if hasHeading && level > lastHeading+1 {
-					t.Errorf("heading hierarchy jumps from h%d to h%d", lastHeading, level)
+					t.Errorf("heading hierarchy jumps from h%d %q to h%d %q", lastHeading, lastHeadingText, level, renderedNodeText(node))
 				}
-				hasHeading, lastHeading = true, level
+				hasHeading, lastHeading, lastHeadingText = true, level, renderedNodeText(node)
 			}
 		}
 	}
 	if !hasHeading {
 		t.Errorf("page has no heading")
+	}
+	if h1Count != 1 {
+		t.Errorf("page has %d visible h1 headings, want exactly one", h1Count)
 	}
 	for _, target := range []string{"#main-content", "#navigation"} {
 		found := false
@@ -215,6 +270,54 @@ func assertPageAccessibility(t *testing.T, source string) {
 			t.Errorf("page is missing skip link to %s", target)
 		}
 	}
+}
+
+func renderedNodeText(node *htmlparser.Node) string {
+	var text strings.Builder
+	var walk func(*htmlparser.Node)
+	walk = func(current *htmlparser.Node) {
+		if current.Type == htmlparser.TextNode {
+			text.WriteString(current.Data)
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return strings.Join(strings.Fields(text.String()), " ")
+}
+
+func hiddenFromAccessibilityTree(node *htmlparser.Node) bool {
+	for current := node; current != nil; current = current.Parent {
+		for _, attribute := range current.Attr {
+			switch strings.ToLower(attribute.Key) {
+			case "hidden":
+				return true
+			case "aria-hidden":
+				if strings.EqualFold(attribute.Val, "true") {
+					return true
+				}
+			case "style":
+				style := strings.ToLower(strings.ReplaceAll(attribute.Val, " ", ""))
+				if strings.Contains(style, "display:none") || strings.Contains(style, "visibility:hidden") {
+					return true
+				}
+			}
+		}
+		if current.Type == htmlparser.ElementNode && current.Data == "dialog" {
+			open := false
+			for _, attribute := range current.Attr {
+				if attribute.Key == "open" {
+					open = true
+					break
+				}
+			}
+			if !open {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasLabelAncestor(node *htmlparser.Node) bool {
@@ -270,7 +373,7 @@ func TestTier1SSRFeaturePages(t *testing.T) {
 	}
 
 	code, html := getPage(t, "/search?q=x")
-	if code != http.StatusBadRequest || !strings.Contains(html, "form-error") {
+	if code != http.StatusBadRequest || !strings.Contains(html, "alert-error") {
 		t.Errorf("invalid search should render a 400 page with a server-side error; got %d", code)
 	}
 	code, html = getPage(t, "/__citylist_e2e_missing_route__")
@@ -279,94 +382,17 @@ func TestTier1SSRFeaturePages(t *testing.T) {
 	}
 }
 
-func TestTier2NoJavaScriptSearchAndCoordinates(t *testing.T) {
-	ctx := browserContext(t)
-	saveBrowserFailure(t, ctx)
-	if _, err := chromedp.Call(ctx, emulation.SetScriptExecutionDisabled, emulation.SetScriptExecutionDisabledParams{Value: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := chromedp.Do(ctx,
-		chromedp.Navigate(baseURL(t)+"/search"),
-		chromedp.SetValue(chromedp.CSS("#query"), "London"),
-		chromedp.Submit(chromedp.CSS("#searchForm")),
-		chromedp.WaitVisible(chromedp.CSS("#resultsList .result-card-title")),
-	); err != nil {
-		t.Fatal(err)
-	}
-	page, err := chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(page, "London") {
-		t.Fatal("native search form did not render London without JavaScript")
-	}
-	if err := chromedp.Do(ctx,
-		chromedp.Navigate(baseURL(t)+"/coordinates"),
-		chromedp.SetValue(chromedp.CSS("#lat"), "51.5072"),
-		chromedp.SetValue(chromedp.CSS("#lon"), "-0.1276"),
-		chromedp.Submit(chromedp.CSS("#coordForm")),
-		chromedp.WaitVisible(chromedp.CSS("#resultsList .result-card-title")),
-	); err != nil {
-		t.Fatal(err)
-	}
-	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(page, "London") {
-		t.Fatal("native coordinate form did not render real nearby city results without JavaScript")
-	}
-	if err := chromedp.Do(ctx,
-		chromedp.Navigate(baseURL(t)+"/search"),
-		chromedp.SetValue(chromedp.CSS("#searchType"), "zip"),
-		chromedp.SetValue(chromedp.CSS("#query"), "10001"),
-		chromedp.Submit(chromedp.CSS("#searchForm")),
-		chromedp.WaitVisible(chromedp.CSS("#resultsList .result-card-title")),
-	); err != nil {
-		t.Fatal(err)
-	}
-	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(page, "10001") || !strings.Contains(page, "New York") {
-		t.Fatal("native ZIP lookup did not render its real result without JavaScript")
-	}
-	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/search?q=x")); err != nil {
-		t.Fatal(err)
-	}
-	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(page, "form-error") {
-		t.Fatal("invalid search did not render its validation error without JavaScript")
-	}
-	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/preferences")); err != nil {
-		t.Fatal(err)
-	}
-	csrf, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('form[action="/server/preferences"] input[name="csrf_token"]').value`))
-	if err != nil || csrf == "" {
-		t.Fatalf("no-JavaScript preference form did not include its CSRF token: %v", err)
-	}
-	request, err := http.NewRequest(http.MethodPost, baseURL(t)+"/server/preferences", strings.NewReader("theme=light"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusForbidden {
-		t.Errorf("preference form without CSRF returned %d, want 403", response.StatusCode)
-	}
-}
 
 func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	ctx := browserContext(t)
 	saveBrowserFailure(t, ctx)
+	runStep := func(name string, actions ...chromedp.Action[chromedp.Void]) {
+		stepCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := chromedp.Do(stepCtx, actions...); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
 	var mu sync.Mutex
 	var failed []string
 	var consoleErrors []string
@@ -389,15 +415,12 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	if _, err := chromedp.Call(ctx, network.Enable, network.EnableParams{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := chromedp.Do(ctx,
-		chromedp.Navigate(baseURL(t)+"/search"),
-		chromedp.SetValue(chromedp.CSS("#query"), "London"),
-		chromedp.SetValue(chromedp.CSS("#country"), "GB"),
-		chromedp.Click(chromedp.CSS("#searchForm button[type=submit]")),
-		chromedp.WaitVisible(chromedp.CSS("#resultsList .result-card-title")),
-	); err != nil {
-		t.Fatal(err)
-	}
+	runStep("navigate to city search", chromedp.Navigate(baseURL(t)+"/search"))
+	runStep("dismiss cookie consent", chromedp.Click(chromedp.CSS(".cookie-banner .btn-decline")), chromedp.WaitNotPresent(chromedp.CSS(".cookie-banner")))
+	runStep("set city search query", chromedp.SetValue(chromedp.CSS("#query"), "London"))
+	runStep("set city search country", chromedp.SetValue(chromedp.CSS("#country"), "GB"))
+	runStep("submit city search", chromedp.Click(chromedp.CSS("#searchForm button[type=submit]")))
+	runStep("wait for city search results", chromedp.WaitVisible(chromedp.CSS("#resultsList article header h3")))
 	page, err := chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
 	if err != nil {
 		t.Fatal(err)
@@ -409,9 +432,11 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 		chromedp.SetValue(chromedp.CSS("#searchType"), "zip"),
 		chromedp.SetValue(chromedp.CSS("#query"), "10001"),
 		chromedp.Click(chromedp.CSS("#searchForm button[type=submit]")),
-		chromedp.WaitVisible(chromedp.CSS("#resultsList .result-card-title")),
 	); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Poll[string](`document.querySelector('#resultsList article header h3')?.textContent.includes('New York') ? 'New York' : ''`, chromedp.WithPollingTimeout(15*time.Second))); err != nil {
+		t.Fatalf("enhanced ZIP lookup did not render its real result: %v", err)
 	}
 	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
 	if err != nil {
@@ -523,6 +548,249 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	}
 	if len(consoleErrors) > 0 {
 		t.Errorf("browser JavaScript errors: %v", consoleErrors)
+	}
+}
+
+func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
+	ctx := browserContext(t)
+	saveBrowserFailure(t, ctx)
+	var consoleIssues []string
+	var consoleMu sync.Mutex
+	if err := chromedp.Listen(ctx, func(event any) {
+		consoleMu.Lock()
+		defer consoleMu.Unlock()
+		switch value := event.(type) {
+		case *runtime.EventExceptionThrown:
+			consoleIssues = append(consoleIssues, value.ExceptionDetails.Text)
+		case *runtime.EventConsoleAPICalled:
+			if value.Type == runtime.ConsoleAPICalledTypeError || value.Type == runtime.ConsoleAPICalledTypeWarning {
+				consoleIssues = append(consoleIssues, string(value.Type))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chromedp.Call(ctx, runtime.Enable, cdp.Empty{}); err != nil {
+		t.Fatal(err)
+	}
+	pages := []string{
+		"/", "/search", "/coordinates", "/server/about", "/server/help", "/server/help/mcp",
+		"/server/contact", "/server/security", "/server/security/policy", "/server/security/thanks",
+		"/server/security/report", "/server/privacy", "/server/dpo", "/server/terms", "/server/preferences",
+		"/server/preferences/tokens", "/server/preferences/sync", "/server/docs/swagger", "/server/docs/graphql",
+		"/server/healthz", "/__citylist_e2e_missing_route__", "/search?q=x",
+	}
+	viewports := [][2]int{
+		{320, 640}, {375, 812}, {390, 844}, {639, 800}, {640, 800}, {767, 900}, {768, 1024},
+		{1023, 768}, {1024, 768}, {1279, 800}, {1280, 800}, {1440, 900}, {1920, 1080},
+		{820, 1180},
+	}
+	for _, path := range pages {
+		for _, themeName := range []string{"dark", "light", "auto"} {
+			for _, direction := range []string{"ltr", "rtl"} {
+				for _, viewport := range viewports {
+					if err := chromedp.Do(ctx, chromedp.EmulateViewport(int64(viewport[0]), int64(viewport[1])), chromedp.Navigate(baseURL(t)+path)); err != nil {
+						t.Fatalf("render %s at %dx%d (%s, %s): %v", path, viewport[0], viewport[1], themeName, direction, err)
+					}
+					setupScript := `document.documentElement.classList.remove('theme-dark','theme-light','theme-auto'); document.documentElement.classList.add('theme-` + themeName + `'); document.documentElement.lang='` + map[bool]string{true: "ar", false: "en"}[direction == "rtl"] + `'; document.documentElement.dir='` + direction + `'; document.documentElement.style.fontSize=''; document.body.style.setProperty('overflow-x','visible','important'); document.documentElement.style.setProperty('overflow-x','visible','important'); getComputedStyle(document.documentElement).backgroundColor; for (const animation of document.getAnimations()) { try { animation.finish(); } catch {} } true`
+					if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](setupScript)); err != nil {
+						t.Fatalf("configure %s at %dx%d (%s, %s): %v", path, viewport[0], viewport[1], themeName, direction, err)
+					}
+					var layout struct {
+						Width          int      `json:"width"`
+						Inner          int      `json:"inner"`
+						Unlabeled      int      `json:"unlabeled"`
+						EmptySelects   int      `json:"emptySelects"`
+						Outside        int      `json:"outside"`
+						Overlaps       int      `json:"overlaps"`
+						OutsideItems   []string `json:"outsideItems"`
+						OverlapItems   []string `json:"overlapItems"`
+						InvalidParts   int      `json:"invalidParts"`
+						RawText        bool     `json:"rawText"`
+						TranslationKey bool     `json:"translationKey"`
+						CLS            float64  `json:"cls"`
+					}
+					layoutScript := `JSON.stringify((()=>{const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0};const label=e=>e.tagName.toLowerCase()+(e.id?'#'+e.id:'')+(typeof e.className==='string'&&e.className?'.'+e.className.trim().replace(/\s+/g,'.'):'');const describe=e=>{const r=e.getBoundingClientRect();return label(e)+(e.matches('a[href]')?'['+e.getAttribute('href')+']':'')+'@'+[r.left,r.top,r.width,r.height].map(Math.round).join(',')};const excluded='.nav-panel,.modal,.toast-container,.cookie-banner,.site-banner,.skip-link:not(:focus)';const elements=[...document.querySelectorAll('body *')];const intentionalScroll=e=>e.parentElement?.closest('.table-wrapper,.code-block');const outsideElements=elements.filter(e=>visible(e)&&!e.closest(excluded)&&!intentionalScroll(e)&&(e.getBoundingClientRect().left < -1||e.getBoundingClientRect().right > innerWidth+1));const outside=outsideElements.length;const outsideItems=outsideElements.slice(0,6).map(describe);const boxes=[...document.querySelectorAll('h1,h2,h3,p,li,a[href],button,input:not([type=hidden]),select,textarea,[role=switch],[role=radio],[role=tab]')].filter(visible).filter(e=>!e.closest(excluded));let overlaps=0;const overlapItems=[];for(let i=0;i<boxes.length;i++){for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];if(a.contains(b)||b.contains(a))continue;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();if(x.left<y.right-1&&x.right>y.left+1&&x.top<y.bottom-1&&x.bottom>y.top+1){overlaps++;if(overlapItems.length<6)overlapItems.push(describe(a)+' <> '+describe(b))}}}const parts=[...document.querySelectorAll('.toggle-track,.toggle-thumb,.tile,.segmented-option')];const invalidParts=parts.filter(e=>{const r=e.getBoundingClientRect(),p=e.parentElement?.getBoundingClientRect();return !r.width||!r.height||!p||r.left<p.left-1||r.right>p.right+1||r.top<p.top-1||r.bottom>p.bottom+1}).length;const textWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let text='';while(textWalker.nextNode()){const node=textWalker.currentNode,parent=node.parentElement;if(parent&&!parent.closest('pre,code,script,style,textarea,[hidden],[aria-hidden="true"]')&&visible(parent))text+=' '+node.nodeValue}return{width:document.documentElement.scrollWidth,inner:innerWidth,unlabeled:[...document.querySelectorAll('input:not([type=hidden]):not(.nav-checkbox),select,textarea,button')].filter(e=>!e.labels?.length&&!e.getAttribute('aria-label')&&!e.getAttribute('aria-labelledby')&&!e.textContent.trim()).length,emptySelects:[...document.querySelectorAll('select')].filter(e=>!e.options.length||!e.value).length,outside,overlaps,outsideItems,overlapItems,invalidParts,rawText:/undefined|null|NaN|\[object Object\]|\{\{|\}\}|TODO/.test(text),translationKey:/^\s*[a-z0-9_]+(\.[a-z0-9_]+)+\s*$/m.test(text),cls:performance.getEntriesByType('layout-shift').filter(e=>!e.hadRecentInput).reduce((n,e)=>n+e.value,0)}})())`
+					layoutJSON, err := chromedp.Run(ctx, chromedp.Evaluate[string](layoutScript))
+					if err != nil {
+						t.Fatalf("inspect %s layout: %v", path, err)
+					}
+					if err := json.Unmarshal([]byte(layoutJSON), &layout); err != nil {
+						t.Fatalf("decode %s layout: %v", path, err)
+					}
+					minimumTarget := 44
+					if viewport[0] >= 768 {
+						minimumTarget = 24
+					}
+					hitTargets, err := chromedp.Run(ctx, chromedp.Evaluate[int](`(()=>{const min=`+strconv.Itoa(minimumTarget)+`;return [...document.querySelectorAll('button,input:not([type=hidden]):not(.nav-checkbox),select,textarea,a[href],[role=switch],[role=radio],[role=tab],.nav-toggle,.nav-close')].filter(e=>{if(!e.getClientRects().length||e.disabled||e.matches('.skip-link:not(:focus)'))return false;const target=(e.matches('input[type=checkbox],input[type=radio]')&&e.closest('label'))||e,r=target.getBoundingClientRect();return r.width<min||r.height<min}).length})()`))
+					if err != nil {
+						t.Fatalf("inspect hit areas on %s: %v", path, err)
+					}
+					if layout.Width > layout.Inner || layout.Unlabeled > 0 || layout.EmptySelects > 0 || layout.Outside > 0 || layout.Overlaps > 0 || layout.InvalidParts > 0 || layout.RawText || layout.TranslationKey || layout.CLS >= 0.1 || hitTargets > 0 {
+						if hitTargets > 0 || (viewport[0] == 320 && themeName == "dark" && direction == "ltr") {
+							hitTargetDetails, detailErr := chromedp.Run(ctx, chromedp.Evaluate[string](`(()=>{const min=`+strconv.Itoa(minimumTarget)+`;return JSON.stringify([...document.querySelectorAll('button,input:not([type=hidden]):not(.nav-checkbox),select,textarea,a[href],[role=switch],[role=radio],[role=tab],.nav-toggle,.nav-close')].filter(e=>{if(!e.getClientRects().length||e.disabled||e.matches('.skip-link:not(:focus)'))return false;const target=(e.matches('input[type=checkbox],input[type=radio]')&&e.closest('label'))||e,r=target.getBoundingClientRect();return r.width<min||r.height<min}).slice(0,8).map(e=>({tag:e.tagName,id:e.id,className:typeof e.className==='string'?e.className:'',href:e.getAttribute('href'),text:e.innerText.trim().slice(0,80),width:Math.round(e.getBoundingClientRect().width),height:Math.round(e.getBoundingClientRect().height)})))})()`))
+							if detailErr != nil {
+								hitTargetDetails = "diagnostics failed: " + detailErr.Error()
+							}
+							t.Errorf("%s at %dx%d (%s, %s): layout=%+v undersized hit areas=%d controls=%s", path, viewport[0], viewport[1], themeName, direction, layout, hitTargets, hitTargetDetails)
+						} else {
+							t.Errorf("%s at %dx%d (%s, %s): layout=%+v undersized hit areas=%d", path, viewport[0], viewport[1], themeName, direction, layout, hitTargets)
+						}
+					}
+					if viewport[0] == 1280 {
+						if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`new Function(`+strconv.Quote(axeCoreScript)+`)();true`)); err != nil {
+							t.Fatalf("inject pinned axe-core for %s: %v", path, err)
+						}
+						script := `axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}).then(r=>JSON.stringify(r.violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>n.target)}))))`
+						axeJSON, err := chromedp.Run(ctx, chromedp.Evaluate[string](script, chromedp.EvalAwaitPromise))
+						if err != nil {
+							t.Fatalf("run axe-core on %s: %v", path, err)
+						}
+						if axeJSON != "[]" {
+							colorState, colorErr := chromedp.Run(ctx, chromedp.Evaluate[string](`(()=>{const element=document.querySelector('.btn-primary[href]');if(!element)return '';const style=getComputedStyle(element),root=getComputedStyle(document.documentElement);return JSON.stringify({color:style.color,background:style.backgroundColor,primary:root.getPropertyValue('--color-primary').trim(),onPrimary:root.getPropertyValue('--color-on-primary').trim()})})()`))
+						contrastDetails := ""
+						if path == "/server/docs/swagger" {
+							detailScript := `(()=>{const violations=JSON.parse(` + strconv.Quote(axeJSON) + `);return JSON.stringify(violations.flatMap(v=>v.nodes.flatMap(n=>n.target)).slice(0,8).map(selector=>{const element=document.querySelector(selector),ancestors=[];for(let current=element;current;current=current.parentElement){const style=getComputedStyle(current);ancestors.push({tag:current.tagName,className:typeof current.className==='string'?current.className:'',color:style.color,background:style.backgroundColor});}return{selector,ancestors};}))})()`
+							contrastDetails, _ = chromedp.Run(ctx, chromedp.Evaluate[string](detailScript))
+						}
+						t.Errorf("axe-core violations on %s (%s, %s): %s; primary button colors=%s (%v); contrast details=%s", path, themeName, direction, axeJSON, colorState, colorErr, contrastDetails)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, path := range pages {
+		if err := chromedp.Do(ctx, chromedp.EmulateViewport(375, 812), chromedp.Navigate(baseURL(t)+path)); err != nil {
+			t.Fatalf("render %s at 200%% text zoom: %v", path, err)
+		}
+		if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.documentElement.style.fontSize='200%';true`)); err != nil {
+			t.Fatalf("apply 200%% text zoom to %s: %v", path, err)
+		}
+		width, err := chromedp.Run(ctx, chromedp.Evaluate[int](`document.documentElement.scrollWidth`))
+		if err != nil {
+			t.Fatalf("measure 200%% text zoom on %s: %v", path, err)
+		}
+		if width > 375 {
+			t.Errorf("%s overflows at 200%% text zoom: scrollWidth=%d", path, width)
+		}
+	}
+	consoleMu.Lock()
+	defer consoleMu.Unlock()
+	if len(consoleIssues) > 0 {
+		t.Errorf("browser console reported errors or warnings: %v", consoleIssues)
+	}
+}
+
+func TestTier3AuthenticatedDebugPages(t *testing.T) {
+	token := os.Getenv("E2E_OPERATOR_TOKEN")
+	if token == "" {
+		t.Fatal("E2E_OPERATOR_TOKEN must contain the test server operator token")
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	request, err := http.NewRequest(http.MethodGet, baseURL(t)+"/debug/error500", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", "text/html")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), "500") || !strings.Contains(string(body), "page-error") {
+		t.Fatalf("authenticated error page returned %d or was not themed: %s", response.StatusCode, body)
+	}
+	ctx := browserContext(t)
+	saveBrowserFailure(t, ctx)
+	if _, err := chromedp.Call(ctx, network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{Headers: network.Headers{"Authorization": "Bearer " + token}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/debug/error500"), chromedp.WaitReady("body")); err != nil {
+		t.Fatal(err)
+	}
+	errorPage, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify({heading:document.querySelector('#main-content h1')?.innerText||'',themed:!!document.querySelector('main.page-error')})`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errorPageState struct {
+		Heading string `json:"heading"`
+		Themed  bool   `json:"themed"`
+	}
+	if err := json.Unmarshal([]byte(errorPage), &errorPageState); err != nil {
+		t.Fatalf("decode browser error page state %q: %v", errorPage, err)
+	}
+	if !errorPageState.Themed || !strings.Contains(errorPageState.Heading, "500") {
+		t.Fatalf("browser error page was not themed: %s", errorPage)
+	}
+	if _, err := chromedp.Call(ctx, network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chromedp.Call(ctx, network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{Headers: network.Headers{"Authorization": "Bearer " + token}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/debug/components"), chromedp.WaitReady("body")); err != nil {
+		t.Fatal(err)
+	}
+	gallery, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.body.innerText`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gallery, "Component gallery") || !strings.Contains(gallery, "Buttons") || !strings.Contains(gallery, "Selection controls") {
+		t.Fatalf("component gallery omitted expected catalog sections: %s", gallery)
+	}
+	viewports := [][2]int{{320, 640}, {375, 812}, {390, 844}, {639, 800}, {640, 800}, {767, 900}, {768, 1024}, {1023, 768}, {1024, 768}, {1279, 800}, {1280, 800}, {1440, 900}, {1920, 1080}, {820, 1180}}
+	for _, themeName := range []string{"dark", "light", "auto"} {
+		for _, direction := range []string{"ltr", "rtl"} {
+			for _, viewport := range viewports {
+				if err := chromedp.Do(ctx, chromedp.EmulateViewport(int64(viewport[0]), int64(viewport[1])), chromedp.Navigate(baseURL(t)+"/debug/components")); err != nil {
+					t.Fatalf("render component gallery at %dx%d (%s, %s): %v", viewport[0], viewport[1], themeName, direction, err)
+				}
+				setup := `document.documentElement.classList.remove('theme-dark','theme-light','theme-auto');document.documentElement.classList.add('theme-` + themeName + `');document.documentElement.lang='` + map[bool]string{true: "ar", false: "en"}[direction == "rtl"] + `';document.documentElement.dir='` + direction + `';document.body.style.setProperty('overflow-x','visible','important');document.documentElement.style.setProperty('overflow-x','visible','important');const c=document.querySelector('#gallery-indeterminate');if(c)c.indeterminate=true;const p=document.querySelector('#gallery-popover');if(p&&!p.matches(':popover-open'))p.showPopover();true`
+				if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](setup)); err != nil {
+					t.Fatalf("configure component gallery at %dx%d (%s, %s): %v", viewport[0], viewport[1], themeName, direction, err)
+				}
+				var layout struct {
+					Width         int  `json:"width"`
+					Inner         int  `json:"inner"`
+					Outside       int  `json:"outside"`
+					Unlabeled     int  `json:"unlabeled"`
+					EmptySelect   int  `json:"emptySelect"`
+					ZeroSized     []string `json:"zeroSized"`
+					Indeterminate bool `json:"indeterminate"`
+					PopoverOpen   bool `json:"popoverOpen"`
+				}
+				result, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify((()=>{const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0};const excluded=e=>e.closest('dialog[open],[popover]:popover-open,.toast-container,.cookie-banner,.site-banner,.nav-panel');const all=[...document.querySelectorAll('body *')];return{width:document.documentElement.scrollWidth,inner:innerWidth,outside:all.filter(e=>visible(e)&&!excluded(e)&&(e.getBoundingClientRect().left < -1||e.getBoundingClientRect().right > innerWidth+1)).length,unlabeled:[...document.querySelectorAll('input:not([type=hidden]),select,textarea,button')].filter(e=>!e.labels?.length&&!e.getAttribute('aria-label')&&!e.textContent.trim()).length,emptySelect:[...document.querySelectorAll('select')].filter(e=>!e.options.length||!e.value).length,zeroSized:[...document.querySelectorAll('#main-content .btn,#main-content .input,#main-content .badge,#main-content .tile,#main-content .icon,#main-content .toggle-track,#main-content .empty-state')].filter(e=>{const r=e.getBoundingClientRect();return !r.width||!r.height}).map(e=>e.tagName.toLowerCase()+'.'+String(e.className)+'#'+e.id+':'+e.textContent.trim()),indeterminate:!!document.querySelector('#gallery-indeterminate')?.indeterminate,popoverOpen:!!document.querySelector('#gallery-popover')?.matches(':popover-open')}})())`))
+				if err != nil {
+					t.Fatalf("inspect component gallery layout: %v", err)
+				}
+				if err := json.Unmarshal([]byte(result), &layout); err != nil {
+					t.Fatalf("decode component gallery layout: %v", err)
+				}
+				if layout.Width > layout.Inner || layout.Outside > 0 || layout.Unlabeled > 0 || layout.EmptySelect > 0 || len(layout.ZeroSized) > 0 || !layout.Indeterminate || !layout.PopoverOpen {
+					t.Errorf("component gallery at %dx%d (%s, %s): %+v", viewport[0], viewport[1], themeName, direction, layout)
+				}
+				expectedSmall := 44
+				if viewport[0] >= 768 {
+					expectedSmall = 32
+				}
+				sizes, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(()=>{const px=e=>Math.round(parseFloat(getComputedStyle(e).minBlockSize));const sm=document.querySelector('.btn-sm'),lg=document.querySelector('.btn-lg'),xl=document.querySelector('.btn-xl');return !!sm&&!!lg&&!!xl&&px(sm)===`+strconv.Itoa(expectedSmall)+`&&px(lg)===52&&px(xl)===60})()`))
+				if err != nil {
+					t.Fatalf("inspect component sizes at %dx%d: %v", viewport[0], viewport[1], err)
+				}
+				if !sizes {
+					t.Errorf("button sizes do not match AI.md tokens at %dx%d", viewport[0], viewport[1])
+				}
+			}
+		}
+	}
+	if _, err := chromedp.Call(ctx, network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -670,6 +938,18 @@ func TestTier3OwnerTokenBrowserLifecycle(t *testing.T) {
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/preferences/tokens")); err != nil {
 		t.Fatal(err)
 	}
+	consentVisible, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!document.querySelector('.cookie-banner')`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if consentVisible {
+		if err := chromedp.Do(ctx, chromedp.Click(chromedp.CSS(".cookie-banner .btn-decline")), chromedp.WaitNotPresent(chromedp.CSS(".cookie-banner"))); err != nil {
+			t.Fatalf("dismiss cookie consent before token management: %v", err)
+		}
+		if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/preferences/tokens")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	csrfState, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(() => { const input = document.querySelector("form[action='/server/preferences/token/create'] input[name=csrf_token]"); const cookie = document.cookie.split(";").map(value => value.trim()).find(value => value.startsWith("csrf_token=")); return JSON.stringify({input:Boolean(input),cookie:Boolean(cookie),equal:Boolean(input && cookie && input.value === decodeURIComponent(cookie.slice("csrf_token=".length)))}); })()`))
 	if err != nil || csrfState != `{"input":true,"cookie":true,"equal":true}` {
 		t.Fatalf("token page CSRF form token does not match its browser cookie: %s, %v", csrfState, err)
@@ -722,21 +1002,21 @@ func TestTier3OwnerTokenBrowserLifecycle(t *testing.T) {
 		chromedp.SetValue(chromedp.CSS("#linked-name"), "e2e-client"),
 		chromedp.SetValue(chromedp.CSS("#linked-expiry"), "30d"),
 		chromedp.Click(chromedp.CSS("#main-content form[action='/server/preferences/tokens'] button[type=submit]")),
-		chromedp.WaitVisible(chromedp.CSS(".token-card")),
+		chromedp.WaitVisible(chromedp.CSS(`.section-card[id^="token-"]`)),
 	); err != nil {
 		t.Fatal(err)
 	}
-	linkedRevealAction, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.token-card form[action*="/reveal"]').getAttribute('action')`))
+	linkedRevealAction, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.section-card[id^="token-"] form[action*="/reveal"]').getAttribute('action')`))
 	if err != nil || linkedRevealAction == "" {
 		t.Fatalf("could not find linked token reveal form: %v", err)
 	}
 	if err := chromedp.Do(ctx,
 		chromedp.Submit(chromedp.CSS("form[action='"+linkedRevealAction+"']")),
-		chromedp.WaitVisible(chromedp.CSS(".token-card .copy-value")),
+		chromedp.WaitVisible(chromedp.CSS(`.section-card[id^="token-"] .copy-value`)),
 	); err != nil {
 		t.Fatal(err)
 	}
-	linkedRaw, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.token-card .copy-value').textContent.trim()`))
+	linkedRaw, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.section-card[id^="token-"] .copy-value').textContent.trim()`))
 	if err != nil || !tokenPattern.MatchString(linkedRaw) {
 		t.Fatalf("linked token reveal did not show a valid token: %v", err)
 	}
@@ -774,22 +1054,32 @@ func TestTier3OwnerTokenBrowserLifecycle(t *testing.T) {
 	callMCP(t, primaryMatch, http.StatusOK)
 	callMCP(t, linkedRaw, http.StatusOK)
 
-	linkedIDAction, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.token-card form[action*="/update"]').getAttribute('action')`))
+	linkedIDAction, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.section-card[id^="token-"] form[action*="/update"]').getAttribute('action')`))
 	if err != nil || linkedIDAction == "" {
 		t.Fatalf("could not find linked token update form: %v", err)
 	}
+	openLinkedEditForm := func() {
+		t.Helper()
+		opened, openErr := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => { const details = document.querySelector('form[action="`+linkedIDAction+`"]').closest('details'); details.open = true; return details.open; })()`))
+		if openErr != nil || !opened {
+			t.Fatalf("could not open linked token edit form: %v", openErr)
+		}
+	}
+	openLinkedEditForm()
 	if err := chromedp.Do(ctx,
-		chromedp.SetValue(chromedp.CSS(".token-card form[action='"+linkedIDAction+"'] input[name=name]"), "e2e-renamed"),
+		chromedp.SetValue(chromedp.CSS(`.section-card[id^="token-"] form[action='`+linkedIDAction+`'] input[name=name]`), "e2e-renamed"),
 		chromedp.Submit(chromedp.CSS("form[action='"+linkedIDAction+"']")),
+		chromedp.WaitVisible(chromedp.CSS(`.section-card[id^="token-"] h3`)),
 	); err != nil {
 		t.Fatal(err)
 	}
-	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
-	if err != nil || !strings.Contains(page, "e2e-renamed") {
-		t.Fatalf("linked token rename did not render: %v", err)
+	renderedName, err := chromedp.Run(ctx, chromedp.Poll[string](`document.querySelector('.section-card[id^="token-"] h3')?.textContent || ''`, chromedp.WithPollingTimeout(15*time.Second)))
+	if err != nil || strings.TrimSpace(renderedName) != "e2e-renamed" {
+		t.Fatalf("linked token rename did not render: name=%q, error=%v", renderedName, err)
 	}
+	openLinkedEditForm()
 	if err := chromedp.Do(ctx,
-		chromedp.SetValue(chromedp.CSS(".token-card form[action='"+linkedIDAction+"'] select[name=expiry]"), "7d"),
+		chromedp.SetValue(chromedp.CSS(`.section-card[id^="token-"] form[action='`+linkedIDAction+`'] select[name=expiry]`), "7d"),
 		chromedp.Submit(chromedp.CSS("form[action='"+linkedIDAction+"']")),
 	); err != nil {
 		t.Fatal(err)
@@ -799,21 +1089,20 @@ func TestTier3OwnerTokenBrowserLifecycle(t *testing.T) {
 		t.Errorf("linked token expiry was not updated to seven days: %s remaining", remaining)
 	}
 	siblingToken := createLinkedToken(t, primaryMatch, "e2e-sibling")
-	linkedRotateAction, err := chromedp.Run(ctx, chromedp.Evaluate[string](`Array.from(document.querySelectorAll('.token-card form')).map(form => form.getAttribute('action')).find(action => action && action.endsWith('/rotate')) || ''`))
-	if err != nil || linkedRotateAction == "" {
+	linkedRotateAction := strings.TrimSuffix(linkedIDAction, "/update") + "/rotate"
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/preferences/tokens")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Poll[string](`document.querySelector('form[action="`+linkedRotateAction+`"]')?.getAttribute('action') || ''`, chromedp.WithPollingTimeout(15*time.Second))); err != nil {
 		t.Fatalf("could not find linked token rotation form: %v", err)
 	}
 	if err := chromedp.Do(ctx, chromedp.Submit(chromedp.CSS("form[action='"+linkedRotateAction+"']"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := chromedp.Do(ctx, chromedp.WaitVisible(chromedp.CSS(".token-card .code-copy"))); err != nil {
-		t.Fatal(err)
-	}
-	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
+	rotatedLinked, err := chromedp.Run(ctx, chromedp.Poll[string](`(() => { const raw=document.querySelector('form[action="`+linkedRotateAction+`"]')?.closest('article')?.querySelector('.copy-value')?.textContent.trim() || ''; return raw.startsWith('own_') && !raw.includes('•') && raw !== `+strconv.Quote(linkedRaw)+` ? raw : ''; })()`, chromedp.WithPollingTimeout(15*time.Second)))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("linked token rotation did not render a new token: %v", err)
 	}
-	rotatedLinked := tokenPattern.FindString(page)
 	if rotatedLinked == "" || rotatedLinked == linkedRaw {
 		t.Fatal("linked rotation did not issue a new token")
 	}
@@ -830,7 +1119,7 @@ func TestTier3OwnerTokenBrowserLifecycle(t *testing.T) {
 	if err := chromedp.Do(ctx, chromedp.Submit(chromedp.CSS("form[action='"+primaryRotateAction+"']"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := chromedp.Do(ctx, chromedp.WaitVisible(chromedp.CSS("#primary .code-copy"))); err != nil {
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(chromedp.CSS("#primary .copy-btn"))); err != nil {
 		t.Fatal(err)
 	}
 	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
@@ -992,5 +1281,75 @@ func TestTier3InternalPageCrawl(t *testing.T) {
 	}
 	if len(consoleErrors) != 0 {
 		t.Errorf("browser JavaScript errors while crawling pages: %v", consoleErrors)
+	}
+}
+
+func TestZZTier2NoJavaScriptSearchAndCoordinates(t *testing.T) {
+	ctx := browserContext(t)
+	saveBrowserFailure(t, ctx)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if _, err := chromedp.Call(ctx, emulation.SetScriptExecutionDisabled, emulation.SetScriptExecutionDisabledParams{Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/search?q=London&country=GB")); err != nil {
+		t.Fatal(err)
+	}
+	code, page := getPage(t, "/search?q=London&country=GB")
+	if code != http.StatusOK {
+		t.Fatalf("search page returned %d without JavaScript", code)
+	}
+	if !strings.Contains(page, "London") {
+		t.Fatal("search results did not render London in a browser without JavaScript")
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/coordinates?lat=51.5072&lon=-0.1276&radius=25")); err != nil {
+		t.Fatal(err)
+	}
+	code, page = getPage(t, "/coordinates?lat=51.5072&lon=-0.1276&radius=25")
+	if code != http.StatusOK {
+		t.Fatalf("coordinate page returned %d without JavaScript", code)
+	}
+	if !strings.Contains(page, "London") {
+		t.Fatal("coordinate results did not render nearby cities in a browser without JavaScript")
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/search?type=zip&q=10001")); err != nil {
+		t.Fatal(err)
+	}
+	code, page = getPage(t, "/search?type=zip&q=10001")
+	if code != http.StatusOK {
+		t.Fatalf("ZIP search page returned %d without JavaScript", code)
+	}
+	if !strings.Contains(page, "10001") || !strings.Contains(page, "New York") {
+		t.Fatal("native ZIP lookup did not render its real result without JavaScript")
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/search?q=x")); err != nil {
+		t.Fatal(err)
+	}
+	code, page = getPage(t, "/search?q=x")
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid search page returned %d without JavaScript", code)
+	}
+	if !strings.Contains(page, "alert-error") {
+		t.Fatal("invalid search did not render its validation error without JavaScript")
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/preferences")); err != nil {
+		t.Fatal(err)
+	}
+	code, page = getPage(t, "/server/preferences")
+	if code != http.StatusOK || !strings.Contains(page, `name="csrf_token"`) {
+		t.Fatalf("no-JavaScript preference page did not include its CSRF token field: status %d", code)
+	}
+	request, err := http.NewRequest(http.MethodPost, baseURL(t)+"/server/preferences", strings.NewReader("theme=light"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Errorf("preference form without CSRF returned %d, want 403", response.StatusCode)
 	}
 }

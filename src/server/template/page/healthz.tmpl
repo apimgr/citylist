@@ -1,10 +1,18 @@
 <!doctype html>
 <html lang="{{.Lang}}" dir="{{.Dir}}">
-<head><title>{{.Title}}</title></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="base-url" content="{{.BaseURL}}">
+  <title>{{.Title}}</title>
+  <link rel="stylesheet" href="{{asset (printf "%s/static/css/common.css" .BaseURL)}}">
+  {{if .RuntimeCSSURL}}<link rel="stylesheet" href="{{.RuntimeCSSURL}}">{{end}}
+  <link rel="stylesheet" href="{{asset (printf "%s/static/css/components.css" .BaseURL)}}">
+</head>
 <body>
-  <main class="container container-lg health-page">
+<main class="container container-lg page-healthz">
     <header class="page-header">
-      <h1>{{.ProjectName}}</h1>
+      <h1 class="page-title">{{.ProjectName}}</h1>
       <p class="tagline">{{.ProjectTagline}}</p>
       <p>{{.ProjectDescription}}</p>
     </header>
@@ -14,44 +22,51 @@
       <strong>{{.Status}}</strong>
     </div>
 
+    {{if .Health.DegradedReasons}}
+    <section class="section-card" aria-labelledby="health-degraded-reasons-title">
+      <h2 class="section-card-title" id="health-degraded-reasons-title">{{t .Lang "health.degraded_reasons_title"}}</h2>
+      <ul>{{range .Health.DegradedReasons}}<li>{{t $.Lang (printf "health.degraded_reasons.%s" .)}}</li>{{end}}</ul>
+    </section>
+    {{end}}
+
     {{if .Health.PendingRestart}}
     <section class="section-card" aria-labelledby="health-restart-title">
-      <h2 id="health-restart-title">{{t .Lang "health.pending_restart"}}</h2>
+      <h2 class="section-card-title" id="health-restart-title">{{t .Lang "health.pending_restart"}}</h2>
       <ul>{{range .Health.RestartReason}}<li><code>{{.}}</code></li>{{end}}</ul>
     </section>
     {{end}}
 
     {{if .Health.Maintenance}}
     <section class="section-card" aria-labelledby="health-maintenance-title">
-      <h2 id="health-maintenance-title">{{t .Lang "health.maintenance"}}</h2>
+      <h2 class="section-card-title" id="health-maintenance-title">{{t .Lang "health.maintenance"}}</h2>
       <p>{{.Health.Maintenance.Message}}</p>
       <p>{{t .Lang "health.maintenance_reason"}}: <code>{{.Health.Maintenance.Reason}}</code></p>
-      <p>{{t .Lang "health.maintenance_since"}}: <time>{{.Health.Maintenance.Since}}</time></p>
+      <p>{{t .Lang "health.maintenance_since"}}: <time>{{.MaintenanceSinceText}}</time></p>
       <p>{{t .Lang "health.self_healing_attempts"}}: {{.Health.Maintenance.SelfHealing.Attempts}}</p>
     </section>
     {{end}}
 
     <section class="section-card" aria-labelledby="health-build-title">
-      <h2 id="health-build-title">{{t .Lang "health.build_runtime"}}</h2>
+      <h2 class="section-card-title" id="health-build-title">{{t .Lang "health.build_runtime"}}</h2>
       <dl class="info-list">
         <dt>{{t .Lang "health.version"}}</dt><dd><code>{{.Version}}</code></dd>
         <dt>{{t .Lang "health.go_version"}}</dt><dd><code>{{.GoVersion}}</code></dd>
-        <dt>{{t .Lang "health.build"}}</dt><dd><code>{{.BuildCommit}}</code> <time>{{.BuildDate}}</time></dd>
+        <dt>{{t .Lang "health.build"}}</dt><dd><code>{{.BuildCommit}}</code> <time datetime="{{.BuildDateISO}}">{{.BuildDateText}}</time></dd>
         <dt>{{t .Lang "health.uptime"}}</dt><dd>{{.Uptime}}</dd>
         <dt>{{t .Lang "health.mode"}}</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Mode}}</span></dd>
-        <dt>{{t .Lang "health.checked"}}</dt><dd><time datetime="{{.Timestamp.Format "2006-01-02T15:04:05Z07:00"}}">{{.TimestampText}}</time></dd>
+        <dt>{{t .Lang "health.checked"}}</dt><dd><time datetime="{{.TimestampISO}}">{{.TimestampText}}</time></dd>
       </dl>
     </section>
 
     <section class="section-card" aria-labelledby="health-features-title">
-      <h2 id="health-features-title">{{t .Lang "health.features"}}</h2>
+      <h2 class="section-card-title" id="health-features-title">{{t .Lang "health.features"}}</h2>
       <ul class="feature-list">
         {{range .Features}}<li><strong>{{.Label}}</strong>: <span class="{{.Class}}">{{.Value}}</span></li>{{end}}
       </ul>
     </section>
 
     <section class="section-card" aria-labelledby="health-checks-title">
-      <h2 id="health-checks-title">{{t .Lang "health.checks"}}</h2>
+      <h2 class="section-card-title" id="health-checks-title">{{t .Lang "health.checks"}}</h2>
       <div class="table-wrapper">
         <table class="data-table">
           <thead><tr><th scope="col">{{t .Lang "health.component"}}</th><th scope="col">{{t .Lang "health.status"}}</th></tr></thead>
@@ -61,9 +76,10 @@
     </section>
 
     <section class="section-card" aria-labelledby="health-statistics-title">
-      <h2 id="health-statistics-title">{{t .Lang "health.statistics"}}</h2>
+      <h2 class="section-card-title" id="health-statistics-title">{{t .Lang "health.statistics"}}</h2>
       <dl class="info-list stats-grid">{{range .Statistics}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
     </section>
   </main>
+
 </body>
 </html>

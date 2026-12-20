@@ -13,10 +13,6 @@ Jenkinsfile
 # Runtime volume data (NEVER include in image)
 volumes/
 
-# Build output (container builds from source)
-binaries/
-releases/
-
 # Tests (not needed in production image)
 tests/
 
@@ -43,3 +39,7 @@ Makefile
 # Coverage
 coverage.out
 coverage.html
+
+# Legacy build output from prior Makefile versions
+binaries/
+releases/

@@ -9,7 +9,7 @@ x-logging: &default-logging
 services:
   citylist:
     image: ${CITYLIST_TEST_IMAGE:-ghcr.io/apimgr/citylist:devel}
-    container_name: citylist-app
+    container_name: ${CITYLIST_TEST_APP_CONTAINER:?CITYLIST_TEST_APP_CONTAINER must be set}
     hostname: citylist
     pull_policy: always
     restart: "no"
@@ -42,7 +42,7 @@ services:
 
   citylist-cache:
     image: valkey/valkey:alpine
-    container_name: citylist-cache
+    container_name: ${CITYLIST_TEST_CACHE_CONTAINER:?CITYLIST_TEST_CACHE_CONTAINER must be set}
     pull_policy: always
     restart: "no"
     mem_limit: 512m
@@ -61,5 +61,5 @@ services:
 
 networks:
   citylist:
-    name: citylist
-    external: false
+    name: ${CITYLIST_TEST_NETWORK:?CITYLIST_TEST_NETWORK must be set}
+    external: true

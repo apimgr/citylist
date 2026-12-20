@@ -1,16 +1,18 @@
 {{define "public-header"}}
 <input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-label="{{t .Lang "nav.toggle"}}">
-  <header class="header">
-    <a class="nav-brand" href="{{.BaseURL}}/">{{if .LogoURL}}<img src="{{.LogoURL}}?size=200" alt="{{.BrandTitle}}">{{end}}{{.BrandTitle}}</a>
+  <header class="site-header">
+    <a class="site-brand" href="{{.BaseURL}}/">{{if .LogoURL}}<img class="site-brand-logo" src="{{.LogoURL}}?size=200" width="200" height="200" alt="{{.BrandTitle}}">{{else}}{{.BrandTitle}}{{end}}</a>
     <nav id="navigation" class="nav-links" aria-label="{{t .Lang "nav.main"}}">
-      <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
-      <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
-      <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
+      <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
+      <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
+      <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
     </nav>
     <label for="nav-toggle" class="nav-toggle" aria-hidden="true">☰</label>
-    <div class="header-actions">
-      <a class="nav-link" href="{{.BaseURL}}/server/preferences">{{t .Lang "common.preferences"}}</a>
-      <form class="theme-toggle-form" action="{{.BaseURL}}/server/preferences" method="post"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="theme" value="{{.NextTheme}}"><button class="btn btn-ghost" type="submit" aria-label="{{t .Lang (printf "common.%s" .NextTheme)}}">{{t .Lang (printf "common.%s" .NextTheme)}}</button></form>
+    <div class="site-header-actions">
+      <a class="site-header-link nav-link" href="{{.BaseURL}}/server/preferences">{{t .Lang "common.preferences"}}</a>
+      {{if not .IsPreferencesPage}}
+      <form class="theme-toggle-form" action="{{.BaseURL}}/server/preferences" method="post"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="theme" value="{{.NextTheme}}"><button class="theme-button btn btn-ghost" type="submit" aria-label="{{t .Lang (printf "common.%s" .NextTheme)}}" title="{{t .Lang "preferences.theme"}}">{{t .Lang (printf "common.%s" .NextTheme)}}</button></form>
+      {{end}}
     </div>
     {{operatorHTML "header"}}
   </header>

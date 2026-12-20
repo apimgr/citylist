@@ -102,6 +102,23 @@ func TestOperatorHTMLSanitizesMarkdownAndStrictHeaderHTML(t *testing.T) {
 	}
 }
 
+func TestOperatorPageHeadingsNestBelowSharedSectionHeading(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Branding.Content.About = config.BrandingPageContent{
+		Format: "md",
+		Body:   "# Additional context\n\n## Details\n\n### Important note",
+	}
+	page := string(testServerWithConfig(t, cfg).operatorHTML(httptest.NewRequest(http.MethodGet, "/server/about", nil), "about"))
+	for _, want := range []string{"<h3>Additional context</h3>", "<h4>Details</h4>", "<h5>Important note</h5>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("operator page is missing nested heading %q: %s", want, page)
+		}
+	}
+	if strings.Contains(page, "<h1") || strings.Contains(page, "<h2") {
+		t.Errorf("operator page heading escapes the shared page hierarchy: %s", page)
+	}
+}
+
 func TestStandardServerPagesRenderHTMLAndJSON(t *testing.T) {
 	s := testServer(t)
 	pages := []string{

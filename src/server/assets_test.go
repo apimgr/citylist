@@ -96,3 +96,13 @@ func TestHTMLHeadersAndVersionPurge(t *testing.T) {
 		t.Errorf("error response Clear-Site-Data = %q, want none", got)
 	}
 }
+
+func TestHTMLVersionPurgeCanClearExecutionContextsWhenConfigured(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.AddCookie(&http.Cookie{Name: "citylist_build", Value: "old"})
+	response := httptest.NewRecorder()
+	setHTMLCacheHeaders(response, request, http.StatusOK, true)
+	if got, want := response.Header().Get("Clear-Site-Data"), `"cache", "storage", "executionContexts"`; got != want {
+		t.Fatalf("Clear-Site-Data = %q, want %q", got, want)
+	}
+}

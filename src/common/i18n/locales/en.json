@@ -7,6 +7,14 @@
     "version": "1.0.0"
   },
   "messages": {
+    "format": {
+      "date": "01/02/2006",
+      "time": "3:04 PM",
+      "datetime": "01/02/2006 3:04 PM",
+      "am": "AM",
+      "pm": "PM",
+      "digits": "0123456789"
+    },
     "common": {
       "select_language": "Select language",
       "search": "Search",
@@ -674,7 +682,8 @@
       "common_yes": "yes",
       "common_no": "no",
       "error_scheduler_command": "Scheduler command failed: {error}",
-      "error_migrate_owner_token_suffix": "Failed to migrate owner-token metadata: {error}"
+      "error_migrate_owner_token_suffix": "Failed to migrate owner-token metadata: {error}",
+      "restore_key_material_kept": "Warning: live remote key material was kept; reports encrypted under the archived key may remain unreadable unless that key is imported explicitly."
     },
     "cli": {
       "error_color": "color must be auto, yes, or no",
@@ -813,6 +822,7 @@
       "mcp_description": "Connect an AI assistant to the read-only Citylist tools."
     },
     "pages": {
+      "operator_content_title": "Additional information",
       "about": {
         "title": "About",
         "lead": "Public reference data for cities and United States ZIP codes.",
@@ -887,7 +897,7 @@
         "trouble_zip_title": "503 ZIP dataset unavailable",
         "trouble_zip": "The embedded ZIP dataset could not be loaded. Retry later; city lookup endpoints may remain available.",
         "custom_content_title": "Additional help",
-        "default_content": "### Citylist query notes\n\nCity-name searches accept 2–100 characters and an optional two-letter country code. Nearby-city queries accept latitude from -90 to 90, longitude from -180 to 180, a radius up to 20,000 km, and a result limit from 1 to 100. ZIP lookups use five-digit United States codes. City and ZIP records are embedded reference data; all lookup endpoints are read-only."
+        "default_content": "# Citylist query notes\n\nCity-name searches accept 2–100 characters and an optional two-letter country code. Nearby-city queries accept latitude from -90 to 90, longitude from -180 to 180, a radius up to 20,000 km, and a result limit from 1 to 100. ZIP lookups use five-digit United States codes. City and ZIP records are embedded reference data; all lookup endpoints are read-only."
       },
       "contact": {
         "title": "Contact and reports",
@@ -919,6 +929,7 @@
         "security_txt_link": "Machine-readable security.txt",
         "thanks_title": "Researcher acknowledgments",
         "thanks_lead": "We thank the researchers who chose to be recognized for helping improve Citylist security.",
+        "thanks_list_title": "Acknowledged researchers",
         "other_reports_title": "Other reports",
         "other_reports_description": "For terms violations, DMCA notices, and privacy requests, use the contact form.",
         "other_reports_link": "Open the contact form",
@@ -944,6 +955,7 @@
       },
       "privacy": {
         "title": "Privacy",
+        "controls_title": "Privacy controls",
         "lead": "How Citylist handles browser preferences, requests, and operational data.",
         "gpc_notice": "Your browser sent Global Privacy Control (GPC). This request is treated as an opt-out of data sale or sharing and behavioral analytics; preference and analytics cookies are disabled.",
         "dnt_notice": "Your browser sent Do Not Track (DNT). Preference and analytics cookies and behavioral analytics are disabled for this request. This signal does not change your data sale or sharing preference.",
@@ -1163,6 +1175,13 @@
           "other": "{count} days"
         },
         "day_hours": "{days} {hours}"
+      },
+      "degraded_reasons_title": "Reasons for degraded status",
+      "degraded_reasons": {
+        "server_token_invalid": "The operator token is invalid",
+        "secrets_unreadable": "The secrets file could not be read",
+        "config_conflict": "Configuration values conflict",
+        "config_migration_failed": "A configuration value could not be migrated"
       }
     },
     "discovery": {
@@ -1209,11 +1228,11 @@
         "endpoint_prompt": "The canonical endpoint for this request:",
         "aliases_label": "Aliases:",
         "authentication_title": "Authentication",
-        "authentication_body": "Every request needs an Authorization Bearer token. Issue a primary token from {issue_endpoint}, then create a separate linked token for each MCP client at {token_page}. Linked tokens can be revoked independently. Never put the operator token in an MCP client.",
+        "authentication_body": "Every request needs an Authorization Bearer token. Issue a primary token from {issue_endpoint} if needed, then create a separate linked token for each standing MCP client at {token_page}. Linked tokens can be revoked independently. The operator may use server.token for their own MCP tooling; it grants full operator access and must not be shared with third-party clients.",
         "connect_title": "Connect a client",
         "connect_intro": "Choose a client setup below. Use a linked Bearer token in the MCP_TOKEN environment variable.",
         "protocol_headers": "Requests also carry MCP-Protocol-Version: 2026-07-28, Mcp-Method, and the matching protocol version in _meta.",
-        "tools_title": "Public tools",
+        "tools_title": "Available tools",
         "tool_column": "Tool",
         "description_column": "Description",
         "limits_title": "Behavior and limits",
@@ -1222,7 +1241,7 @@
         "status_column": "Status",
         "cause_fix_column": "Cause and fix",
         "http_400": "Check the JSON-RPC body, protocol version, and matching method/name headers.",
-        "http_401": "Send a valid owner or operator Bearer token. Cookies are ignored.",
+        "http_401": "Send a valid owner, linked, or operator Bearer token. Cookies are ignored.",
         "http_403": "Use the server’s own origin or an explicitly allowed origin.",
         "http_405": "Use POST. GET and DELETE are not supported.",
         "project_title": "Citylist data",
@@ -1265,6 +1284,8 @@
       }
     },
     "swagger": {
+      "expand_operation": "Expand operation",
+      "collapse_operation": "Collapse operation",
       "title": "Citylist API",
       "description": "Public, read-only city and United States ZIP-code reference data.",
       "success": "Successful response",
@@ -1293,7 +1314,9 @@
         "query": "Text to search for.",
         "latitude": "Latitude in decimal degrees.",
         "longitude": "Longitude in decimal degrees.",
-        "radius": "Search radius in kilometers."
+        "radius": "Search radius in kilometers.",
+        "filename": "Release binary filename.",
+        "name": "Browser report category: csp, nel, or default."
       },
       "endpoints": {
         "api_info": "Get API information.",
@@ -1316,7 +1339,9 @@
         "random": "Get a random city.",
         "random_text": "Get a random city as text.",
         "graphql": "Run a read-only GraphQL query.",
-        "generic": "Use this public API endpoint."
+        "generic": "Use this public API endpoint.",
+        "cli_binary_download": "Download a CLI release binary.",
+        "server_reports": "Submit a browser security or network report."
       }
     },
     "service": {
@@ -1382,6 +1407,52 @@
         "root_required_for_account": "Creating a system service account requires root privileges",
         "user_creation_tool_missing": "Neither useradd nor adduser is available",
         "group_creation_tool_missing": "Neither groupadd nor addgroup is available"
+      }
+    },
+    "homepage": {
+      "title": "World Cities Database",
+      "description": "Access comprehensive city data from around the world. Search, filter, and discover cities with powerful geolocation capabilities.",
+      "actions": {
+        "search": {
+          "label": "Start searching"
+        },
+        "api_docs": {
+          "label": "View API documentation"
+        }
+      },
+      "stats": {
+        "cities": {
+          "label": "Cities",
+          "value": "{count}"
+        },
+        "countries": {
+          "label": "Countries",
+          "value": "{count}"
+        }
+      },
+      "sections": {
+        "features": {
+          "title": "Powerful features",
+          "description": "Everything you need to work with city data",
+          "items": {
+            "smart_search": {
+              "label": "Smart search",
+              "description": "Search cities by name with instant results."
+            },
+            "geolocation": {
+              "label": "Geolocation",
+              "description": "Find the nearest city to any coordinates."
+            },
+            "rest_api": {
+              "label": "REST API",
+              "description": "A read-only REST API with JSON responses."
+            }
+          }
+        },
+        "quick_start": {
+          "title": "Quick start",
+          "description": "Try the API with these examples"
+        }
       }
     }
   }

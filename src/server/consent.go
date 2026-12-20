@@ -35,7 +35,6 @@ type cookieConsentBannerData struct {
 	AriaLabel        string
 	ShowPreferences  bool
 	DataSold         bool
-	Position         string
 	HasConsentCookie bool
 	Preferences      bool
 	Analytics        bool
@@ -49,27 +48,29 @@ type cookieConsentBannerData struct {
 	CancelText       string
 }
 
-var cookieConsentBannerTemplate = template.Must(template.New("cookie-consent").Parse(`{{if not .HasConsentCookie}}<aside id="cookie-consent" class="cookie-banner cookie-banner-{{.Position}}" data-sold="{{.DataSold}}" aria-label="{{.AriaLabel}}">
-  <div class="cookie-banner-content">
-    <p class="cookie-message">{{.Message}} - <a class="policy-link" href="{{.PolicyURL}}">{{.PolicyText}}</a>{{if .ShowPreferences}} <span aria-hidden="true">·</span> <a class="policy-link" href="{{.BaseURL}}/server/preferences" data-action="cookie-preferences">{{.PreferencesText}}</a>{{end}}</p>
-    <div class="cookie-buttons">
+var cookieConsentBannerTemplate = template.Must(template.New("cookie-consent").Parse(`{{if not .HasConsentCookie}}<aside id="cookie-consent" class="cookie-banner" data-sold="{{.DataSold}}" aria-label="{{.AriaLabel}}">
+  <div class="cookie-banner-content stack">
+    <p class="cookie-message">{{.Message}} - <a class="policy-link" href="{{.PolicyURL}}">{{.PolicyText}}</a>{{if .ShowPreferences}} <span aria-hidden="true">·</span> <a href="{{.BaseURL}}/server/preferences" data-action="cookie-preferences">{{.PreferencesText}}</a>{{end}}</p>
+    <div class="cookie-buttons cluster">
       <form method="post" action="{{.BaseURL}}/server/consent" data-consent-choice><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="choice" value="decline"><button type="submit" class="btn-decline">{{.DeclineText}}</button></form>
       <form method="post" action="{{.BaseURL}}/server/consent" data-consent-choice><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="choice" value="accept"><button type="submit" class="btn-accept">{{.AcceptText}}</button></form>
     </div>
   </div>
-</aside>{{end}}{{if .ShowPreferences}}<dialog class="cookie-preferences-modal" id="cookie-preferences-modal" aria-labelledby="cookie-preferences-title">
+</aside>{{end}}{{if .ShowPreferences}}<dialog class="modal" id="cookie-preferences-modal" aria-labelledby="cookie-preferences-title">
   <form method="post" action="{{.BaseURL}}/server/consent" data-consent-save>
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="choice" value="save">
     <h2 id="cookie-preferences-title">{{.PreferencesText}}</h2>
-    <div class="cookie-preference-option"><label for="pref-essential">{{.EssentialLabel}}</label><input id="pref-essential" type="checkbox" checked disabled><p>{{.EssentialHelp}}</p></div>
-    <div class="cookie-preference-option"><label for="pref-preferences">{{.PreferencesLabel}}</label><input id="pref-preferences" type="checkbox" name="preferences" value="true"{{if .Preferences}} checked{{end}}><p>{{.PreferencesHelp}}</p></div>
-    <div class="cookie-preference-option"><label for="pref-analytics">{{.AnalyticsLabel}}</label><input id="pref-analytics" type="checkbox" name="analytics" value="true"{{if .Analytics}} checked{{end}}><p>{{.AnalyticsHelp}}</p></div>
-    <div class="cookie-preferences-actions"><button type="button" class="btn btn-secondary" data-action="close-cookie-preferences">{{.CancelText}}</button><button type="submit" class="btn btn-primary">{{.SaveText}}</button></div>
+    <div class="modal-body stack">
+      <div class="form-group"><label class="check"><input id="pref-essential" type="checkbox" checked disabled><span class="check-box" aria-hidden="true"></span><span class="check-label">{{.EssentialLabel}}</span></label><p class="form-group-help">{{.EssentialHelp}}</p></div>
+      <div class="form-group"><label class="check"><input id="pref-preferences" type="checkbox" name="preferences" value="true"{{if .Preferences}} checked{{end}}><span class="check-box" aria-hidden="true"></span><span class="check-label">{{.PreferencesLabel}}</span></label><p class="form-group-help">{{.PreferencesHelp}}</p></div>
+      <div class="form-group"><label class="check"><input id="pref-analytics" type="checkbox" name="analytics" value="true"{{if .Analytics}} checked{{end}}><span class="check-box" aria-hidden="true"></span><span class="check-label">{{.AnalyticsLabel}}</span></label><p class="form-group-help">{{.AnalyticsHelp}}</p></div>
+    </div>
+    <div class="modal-actions"><button type="button" class="btn btn-secondary" data-action="close-cookie-preferences">{{.CancelText}}</button><button type="submit" class="btn btn-primary">{{.SaveText}}</button></div>
   </form>
 </dialog>{{end}}`))
 
 func (s *Server) renderCookieConsentBanner(r *http.Request, csrfToken, returnTo string) template.HTML {
-	if privacySignalOptOut(r) {
+	if privacySignalOptOut(r) || r.URL.Path == "/server/preferences" {
 		return ""
 	}
 	lang := i18n.LangFromRequest(r)
@@ -100,10 +101,6 @@ func (s *Server) renderCookieConsentBanner(r *http.Request, csrfToken, returnTo 
 		preferencesText = i18n.Translate(lang, "consent.manage_preferences")
 	}
 	ariaLabel := i18n.Translate(lang, "consent.aria_label")
-	position := consent.Position
-	if position != "top" {
-		position = "bottom"
-	}
 	policyURL := consent.Policy.URL
 	if strings.HasPrefix(policyURL, "/") && !strings.HasPrefix(policyURL, "//") {
 		policyURL = s.BuildURL(r, policyURL)
@@ -114,7 +111,7 @@ func (s *Server) renderCookieConsentBanner(r *http.Request, csrfToken, returnTo 
 		BaseURL: strings.TrimSuffix(s.baseURL, "/"), CSRFToken: csrfToken, ReturnTo: returnTo,
 		Message: message, PolicyURL: policyURL, PolicyText: policyText,
 		DeclineText: declineText, AcceptText: acceptText, PreferencesText: preferencesText, AriaLabel: ariaLabel,
-		ShowPreferences: consent.ShowPreferences, DataSold: s.cfg.Server.Privacy.Data.Sold, Position: position,
+		ShowPreferences: consent.ShowPreferences, DataSold: s.cfg.Server.Privacy.Data.Sold,
 		HasConsentCookie: validConsent,
 		Preferences:      validConsent && current.Preferences, Analytics: validConsent && current.Analytics,
 		EssentialLabel:   i18n.Translate(lang, "preferences.essential"),
@@ -199,6 +196,9 @@ func (s *Server) handleConsentPost(w http.ResponseWriter, r *http.Request) {
 		preferences = r.FormValue("preferences") == "true"
 		analytics = r.FormValue("analytics") == "true"
 	}
+	previous, hadPrevious := readConsentCookie(r)
+	withdrawal := choice == "decline" || (choice == "save" && hadPrevious &&
+		((previous.Preferences && !preferences) || (previous.Analytics && !analytics)))
 	if privacySignalOptOut(r) {
 		preferences = false
 		analytics = false
@@ -219,8 +219,18 @@ func (s *Server) handleConsentPost(w http.ResponseWriter, r *http.Request) {
 	if !preferences {
 		s.clearPreferenceCookies(w, r)
 	}
+	if withdrawal && s.cfg.Web.Headers.ClearSiteData.OnConsentWithdrawal {
+		w.Header().Set("Clear-Site-Data", s.clearSiteDataValue(`"cache", "storage"`))
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, s.preferenceRedirect(r, "/"), http.StatusSeeOther)
+}
+
+func (s *Server) clearSiteDataValue(value string) string {
+	if s.cfg.Web.Headers.ClearSiteData.ExecutionContexts {
+		return value + `, "executionContexts"`
+	}
+	return value
 }
 
 func (s *Server) handleCCPAPost(w http.ResponseWriter, r *http.Request) {

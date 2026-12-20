@@ -5,22 +5,23 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/apimgr/citylist/src/common/i18n"
 	"github.com/go-chi/chi/v5"
 )
 
 func (s *Server) handleGetZipcode(w http.ResponseWriter, r *http.Request) {
 	if s.zipSvc == nil {
-		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", "US postal data is unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", i18n.Translate(i18n.LangFromRequest(r), "search.zip_unavailable"))
 		return
 	}
 	zipCode := chi.URLParam(r, "zip")
 	if !validUSZIP(zipCode) {
-		s.respondError(w, http.StatusBadRequest, "INVALID_ZIP", "ZIP code must contain five digits")
+		s.respondError(w, http.StatusBadRequest, "INVALID_ZIP", i18n.Translate(i18n.LangFromRequest(r), "search.zip_error_detail"))
 		return
 	}
 	record, ok := s.zipSvc.Lookup(zipCode)
 	if !ok {
-		s.respondError(w, http.StatusNotFound, "NOT_FOUND", "ZIP code was not found")
+		s.respondError(w, http.StatusNotFound, "NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
 		return
 	}
 	s.respondSuccess(w, record, 1)
@@ -40,17 +41,17 @@ func validUSZIP(value string) bool {
 
 func (s *Server) handleSearchZipcodes(w http.ResponseWriter, r *http.Request) {
 	if s.zipSvc == nil {
-		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", "US postal data is unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", i18n.Translate(i18n.LangFromRequest(r), "search.zip_unavailable"))
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if len(q) < 2 || len(q) > 100 {
-		s.respondError(w, http.StatusBadRequest, "INVALID_QUERY", "q must contain between 2 and 100 characters")
+		s.respondError(w, http.StatusBadRequest, "INVALID_QUERY", i18n.Translate(i18n.LangFromRequest(r), "search.query_invalid"))
 		return
 	}
 	limit, err := parseBoundedInt(r.URL.Query().Get("limit"), 20, 1, 100)
 	if err != nil {
-		s.respondError(w, http.StatusBadRequest, "INVALID_LIMIT", "limit must be between 1 and 100")
+		s.respondError(w, http.StatusBadRequest, "INVALID_LIMIT", i18n.Translate(i18n.LangFromRequest(r), "search.limit_invalid"))
 		return
 	}
 	results := s.zipSvc.Search(q, r.URL.Query().Get("state"), limit)
@@ -59,22 +60,22 @@ func (s *Server) handleSearchZipcodes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetZipcodesByState(w http.ResponseWriter, r *http.Request) {
 	if s.zipSvc == nil {
-		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", "US postal data is unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", i18n.Translate(i18n.LangFromRequest(r), "search.zip_unavailable"))
 		return
 	}
 	state := strings.ToUpper(chi.URLParam(r, "state"))
 	if len(state) != 2 || state[0] < 'A' || state[0] > 'Z' || state[1] < 'A' || state[1] > 'Z' {
-		s.respondError(w, http.StatusBadRequest, "INVALID_STATE", "state must be a two-letter abbreviation")
+		s.respondError(w, http.StatusBadRequest, "INVALID_STATE", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
 	page, err := parseBoundedInt(r.URL.Query().Get("page"), 1, 1, 100000)
 	if err != nil {
-		s.respondError(w, http.StatusBadRequest, "INVALID_PAGE", "page must be a positive integer")
+		s.respondError(w, http.StatusBadRequest, "INVALID_PAGE", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
 	limit, err := parseBoundedInt(r.URL.Query().Get("limit"), 100, 1, 1000)
 	if err != nil {
-		s.respondError(w, http.StatusBadRequest, "INVALID_LIMIT", "limit must be between 1 and 1000")
+		s.respondError(w, http.StatusBadRequest, "INVALID_LIMIT", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
 	rows, total := s.zipSvc.ByState(state, page, limit)
@@ -83,7 +84,7 @@ func (s *Server) handleGetZipcodesByState(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleNearbyZipcodes(w http.ResponseWriter, r *http.Request) {
 	if s.zipSvc == nil {
-		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", "US postal data is unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "MAINTENANCE", i18n.Translate(i18n.LangFromRequest(r), "search.zip_unavailable"))
 		return
 	}
 	lat, errLat := strconv.ParseFloat(r.URL.Query().Get("lat"), 64)
@@ -91,12 +92,12 @@ func (s *Server) handleNearbyZipcodes(w http.ResponseWriter, r *http.Request) {
 	radius, errRadius := strconv.ParseFloat(r.URL.Query().Get("radius_km"), 64)
 	limit, errLimit := parseBoundedInt(r.URL.Query().Get("limit"), 10, 1, 100)
 	if errLat != nil || errLon != nil || errRadius != nil || errLimit != nil {
-		s.respondError(w, http.StatusBadRequest, "INVALID_PARAMETERS", "lat, lon, radius_km and limit must be valid numbers")
+		s.respondError(w, http.StatusBadRequest, "INVALID_PARAMETERS", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
 	results, err := s.zipSvc.Nearby(lat, lon, radius, limit)
 	if err != nil {
-		s.respondError(w, http.StatusBadRequest, "INVALID_PARAMETERS", err.Error())
+		s.respondError(w, http.StatusBadRequest, "INVALID_PARAMETERS", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
 	s.respondSuccess(w, results, len(results))

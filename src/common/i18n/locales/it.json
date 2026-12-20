@@ -7,6 +7,14 @@
     "version": "1.0.0"
   },
   "messages": {
+    "format": {
+      "date": "02/01/2006",
+      "time": "15:04",
+      "datetime": "02/01/2006 15:04",
+      "am": "AM",
+      "pm": "PM",
+      "digits": "0123456789"
+    },
     "common": {
       "select_language": "Seleziona lingua",
       "search": "Cerca",
@@ -502,7 +510,8 @@
       "common_yes": "sì",
       "common_no": "no",
       "error_scheduler_command": "Comando del pianificatore non riuscito: {error}",
-      "error_migrate_owner_token_suffix": "Impossibile migrare i metadati dei token proprietario: {error}"
+      "error_migrate_owner_token_suffix": "Impossibile migrare i metadati dei token proprietario: {error}",
+      "restore_key_material_kept": "Avviso: le chiavi remote attuali sono state conservate; i rapporti cifrati con la chiave archiviata potrebbero restare illeggibili finché non viene importata esplicitamente."
     },
     "cli": {
       "error_color": "color deve essere auto, yes o no",
@@ -641,6 +650,7 @@
       "mcp_description": "Collega un assistente IA agli strumenti Citylist di sola lettura."
     },
     "pages": {
+      "operator_content_title": "Ulteriori informazioni",
       "about": {
         "title": "Informazioni",
         "lead": "Dati pubblici di riferimento su città e CAP degli Stati Uniti.",
@@ -715,7 +725,7 @@
         "trouble_zip_title": "503 Dataset ZIP non disponibile",
         "trouble_zip": "Non è stato possibile caricare il dataset ZIP incorporato. Riprova più tardi; gli endpoint delle città potrebbero restare disponibili.",
         "custom_content_title": "Ulteriori informazioni",
-        "default_content": "### Note sulle query Citylist\n\nLe ricerche di città accettano da 2 a 100 caratteri e un codice paese facoltativo di due lettere. Le ricerche di città vicine accettano latitudine da -90 a 90, longitudine da -180 a 180, un raggio fino a 20.000 km e un limite di risultati da 1 a 100. Le ricerche ZIP usano codici statunitensi di cinque cifre. I record di città e ZIP sono dati di riferimento incorporati; tutti gli endpoint di ricerca sono di sola lettura."
+        "default_content": "# Note sulle query Citylist\n\nLe ricerche di città accettano da 2 a 100 caratteri e un codice paese facoltativo di due lettere. Le ricerche di città vicine accettano latitudine da -90 a 90, longitudine da -180 a 180, un raggio fino a 20.000 km e un limite di risultati da 1 a 100. Le ricerche ZIP usano codici statunitensi di cinque cifre. I record di città e ZIP sono dati di riferimento incorporati; tutti gli endpoint di ricerca sono di sola lettura."
       },
       "contact": {
         "title": "Contatti e segnalazioni",
@@ -747,6 +757,7 @@
         "security_txt_link": "security.txt leggibile dalle macchine",
         "thanks_title": "Ringraziamenti ai ricercatori",
         "thanks_lead": "Ringraziamo i ricercatori che hanno scelto di essere riconosciuti per aver contribuito alla sicurezza di Citylist.",
+        "thanks_list_title": "Ricercatori ringraziati",
         "other_reports_title": "Altre segnalazioni",
         "other_reports_description": "Per segnalare violazioni dei termini, inviare notifiche DMCA o fare richieste sulla privacy, usa il modulo di contatto.",
         "other_reports_link": "Apri il modulo di contatto",
@@ -772,6 +783,7 @@
       },
       "privacy": {
         "title": "Privacy",
+        "controls_title": "Controlli sulla privacy",
         "lead": "Come Citylist gestisce preferenze del browser, richieste e dati operativi.",
         "gpc_notice": "Il browser ha inviato il segnale Global Privacy Control (GPC). Questa richiesta viene trattata come rifiuto della vendita o condivisione dei dati e dell'analisi comportamentale; i cookie delle preferenze e di analisi sono disattivati.",
         "dnt_notice": "Il browser ha inviato il segnale Do Not Track (DNT). Per questa richiesta sono disattivati i cookie delle preferenze e di analisi e l'analisi comportamentale. Questo segnale non modifica la scelta relativa alla vendita o alla condivisione dei dati.",
@@ -1168,6 +1180,13 @@
           "other": "{count} giorni"
         },
         "day_hours": "{days} {hours}"
+      },
+      "degraded_reasons_title": "Motivi dello stato degradato",
+      "degraded_reasons": {
+        "server_token_invalid": "Il token operatore non è valido",
+        "secrets_unreadable": "Impossibile leggere il file dei segreti",
+        "config_conflict": "Valori di configurazione in conflitto",
+        "config_migration_failed": "Impossibile migrare un valore di configurazione"
       }
     },
     "discovery": {
@@ -1214,11 +1233,11 @@
         "endpoint_prompt": "L’endpoint canonico per questa richiesta:",
         "aliases_label": "Alias:",
         "authentication_title": "Autenticazione",
-        "authentication_body": "Ogni richiesta richiede un token Authorization Bearer. Emetti un token principale da {issue_endpoint}, poi crea un token collegato separato per ogni client MCP in {token_page}. I token collegati possono essere revocati singolarmente. Non inserire mai il token operatore in un client MCP.",
+        "authentication_body": "Ogni richiesta richiede un token Authorization Bearer. Se necessario, crea un token principale da {issue_endpoint}, poi crea un token collegato separato per ogni client MCP usato stabilmente in {token_page}. I token collegati possono essere revocati singolarmente. L’operatore può usare server.token per i propri strumenti MCP: concede l’accesso completo da operatore e non va condiviso con client di terze parti.",
         "connect_title": "Connetti un client",
         "connect_intro": "Scegli una configurazione client. Usa un token Bearer collegato nella variabile d’ambiente MCP_TOKEN.",
         "protocol_headers": "Le richieste includono anche MCP-Protocol-Version: 2026-07-28, Mcp-Method e la versione del protocollo corrispondente in _meta.",
-        "tools_title": "Strumenti pubblici",
+        "tools_title": "Strumenti disponibili",
         "tool_column": "Strumento",
         "description_column": "Descrizione",
         "limits_title": "Comportamento e limiti",
@@ -1227,7 +1246,7 @@
         "status_column": "Stato",
         "cause_fix_column": "Causa e soluzione",
         "http_400": "Controlla il corpo JSON-RPC, la versione del protocollo e la corrispondenza delle intestazioni method/name.",
-        "http_401": "Invia un token Bearer valido del proprietario o dell’operatore. I cookie vengono ignorati.",
+        "http_401": "Invia un token Bearer valido del proprietario, collegato o dell’operatore. I cookie vengono ignorati.",
         "http_403": "Usa l’origine del server o un’origine esplicitamente consentita.",
         "http_405": "Usa POST. GET e DELETE non sono supportati.",
         "project_title": "Dati Citylist",
@@ -1270,6 +1289,8 @@
       }
     },
     "swagger": {
+      "expand_operation": "Espandi operazione",
+      "collapse_operation": "Comprimi operazione",
       "title": "API Citylist",
       "description": "Dati di riferimento pubblici e in sola lettura per città e codici ZIP degli Stati Uniti.",
       "success": "Risposta completata correttamente",
@@ -1298,7 +1319,9 @@
         "query": "Testo da cercare.",
         "latitude": "Latitudine in gradi decimali.",
         "longitude": "Longitudine in gradi decimali.",
-        "radius": "Raggio di ricerca in chilometri."
+        "radius": "Raggio di ricerca in chilometri.",
+        "filename": "Nome del file binario della release.",
+        "name": "Categoria del report del browser: csp, nel o default."
       },
       "endpoints": {
         "api_info": "Ottieni informazioni sull’API.",
@@ -1321,7 +1344,9 @@
         "random": "Ottieni una città casuale.",
         "random_text": "Ottieni una città casuale in formato testo.",
         "graphql": "Esegui una query GraphQL in sola lettura.",
-        "generic": "Usa questo endpoint API pubblico."
+        "generic": "Usa questo endpoint API pubblico.",
+        "cli_binary_download": "Scarica un binario di rilascio della CLI.",
+        "server_reports": "Invia un report di sicurezza o di rete del browser."
       }
     },
     "service": {
@@ -1387,6 +1412,52 @@
         "root_required_for_account": "Per creare un account di servizio di sistema sono necessari i privilegi root",
         "user_creation_tool_missing": "Né useradd né adduser sono disponibili",
         "group_creation_tool_missing": "Né groupadd né addgroup sono disponibili"
+      }
+    },
+    "homepage": {
+      "title": "Database mondiale delle città",
+      "description": "Accedi a dati completi sulle città di tutto il mondo. Cerca, filtra e scopri città con potenti funzioni di geolocalizzazione.",
+      "actions": {
+        "search": {
+          "label": "Inizia la ricerca"
+        },
+        "api_docs": {
+          "label": "Apri la documentazione API"
+        }
+      },
+      "stats": {
+        "cities": {
+          "label": "Città",
+          "value": "{count}"
+        },
+        "countries": {
+          "label": "Paesi",
+          "value": "{count}"
+        }
+      },
+      "sections": {
+        "features": {
+          "title": "Funzioni avanzate",
+          "description": "Tutto ciò che serve per lavorare con i dati delle città",
+          "items": {
+            "smart_search": {
+              "label": "Ricerca intelligente",
+              "description": "Cerca città per nome con risultati immediati."
+            },
+            "geolocation": {
+              "label": "Geolocalizzazione",
+              "description": "Trova la città più vicina a qualsiasi coordinata."
+            },
+            "rest_api": {
+              "label": "API REST",
+              "description": "Un'API REST di sola lettura con risposte JSON."
+            }
+          }
+        },
+        "quick_start": {
+          "title": "Avvio rapido",
+          "description": "Prova l'API con questi esempi"
+        }
       }
     }
   }

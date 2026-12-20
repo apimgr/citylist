@@ -3,15 +3,34 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/citylist/src/cities"
 	"github.com/apimgr/citylist/src/config"
+	"github.com/apimgr/citylist/src/database"
 	"github.com/apimgr/citylist/src/zipcodes"
 )
+
+func testServerWithZipcodes(t *testing.T, cityService *cities.Service, postal *zipcodes.Service) *Server {
+	t.Helper()
+	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "server.db"), database.DefaultPoolConfig())
+	if err != nil {
+		t.Fatalf("database.OpenSQLite() error: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnsureSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSchema() error: %v", err)
+	}
+	if err := InitializeInstallationSecret(context.Background(), store); err != nil {
+		t.Fatalf("InitializeInstallationSecret() error: %v", err)
+	}
+	return NewWithDatabase(cityService, postal, config.DefaultConfig(), "127.0.0.1", "8080", "test", "date", "commit", store)
+}
 
 func TestZipcodeAndGraphQLEndpoints(t *testing.T) {
 	cityService, err := cities.NewService([]byte(`[{"id":1,"name":"London","country":"GB","coord":{"lat":51.5,"lon":-0.1}}]`))
@@ -32,7 +51,7 @@ func TestZipcodeAndGraphQLEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewWithZipcodes(cityService, postal, config.DefaultConfig(), "127.0.0.1", "8080", "test", "date", "commit")
+	s := testServerWithZipcodes(t, cityService, postal)
 	for _, path := range []string{"/api/v1/zipcodes/10001", "/api/v1/zipcodes/search?q=York", "/api/v1/zipcodes/state/NY", "/api/v1/zipcodes/nearby?lat=40.75&lon=-73.99&radius_km=5"} {
 		rec := doRequest(t, s, http.MethodGet, path, nil)
 		if rec.Code != http.StatusOK {
@@ -75,7 +94,7 @@ func TestSearchPageCanLookUpZIPWithoutJavaScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewWithZipcodes(cityService, postal, config.DefaultConfig(), "127.0.0.1", "8080", "test", "date", "commit")
+	s := testServerWithZipcodes(t, cityService, postal)
 
 	response := doRequest(t, s, http.MethodGet, "/search?type=zip&q=10001", nil)
 	if response.Code != http.StatusOK {

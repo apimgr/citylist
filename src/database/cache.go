@@ -3,10 +3,12 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +23,16 @@ type localCache struct {
 	offlineMode bool
 	mu          sync.RWMutex
 	lastSync    time.Time
+	metadata    map[string]cacheTableMetadata
 	dirty       bool
 	offline     bool
 	cancel      context.CancelFunc
 	done        chan struct{}
+}
+
+type cacheTableMetadata struct {
+	syncedAt  time.Time
+	watermark string
 }
 
 type cacheRowSyncError struct {
@@ -50,18 +58,26 @@ func (s *Store) ConfigureLocalCache(path string, syncEvery, maxAge time.Duration
 	if err != nil {
 		return fmt.Errorf("open local database cache: %w", err)
 	}
+	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `PRAGMA secure_delete=ON`); err != nil {
+		_ = cacheStore.Close()
+		return fmt.Errorf("secure local database cache deletions: %w", err)
+	}
 	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
 		_ = cacheStore.Close()
 		return fmt.Errorf("initialize local database cache schema: %w", err)
 	}
 	if err := cacheStore.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`)
 		return err
 	}); err != nil {
 		_ = cacheStore.Close()
 		return fmt.Errorf("initialize local database cache state: %w", err)
 	}
-	cache := &localCache{store: cacheStore, maxAge: maxAge, syncEvery: syncEvery, offlineMode: offlineMode, done: make(chan struct{})}
+	cache := &localCache{store: cacheStore, maxAge: maxAge, syncEvery: syncEvery, offlineMode: offlineMode, done: make(chan struct{}), metadata: make(map[string]cacheTableMetadata)}
 	var synced string
 	var dirty string
 	_ = cacheStore.Read(context.Background(), func(ctx context.Context, reader Reader) error {
@@ -74,8 +90,94 @@ func (s *Store) ConfigureLocalCache(path string, syncEvery, maxAge time.Duration
 		cache.lastSync = timestamp
 	}
 	cache.dirty = dirty == "1"
+	if err := cache.loadMetadata(context.Background()); err != nil {
+		_ = cacheStore.Close()
+		return fmt.Errorf("load local database cache metadata: %w", err)
+	}
+	if err := cache.prepareSchema(context.Background(), synced); err != nil {
+		_ = cacheStore.Close()
+		return fmt.Errorf("prepare local database cache tables: %w", err)
+	}
+	var busy, logFrames, checkpointedFrames int
+	if err := cacheStore.writeDB.QueryRowContext(context.Background(), `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointedFrames); err != nil {
+		_ = cacheStore.Close()
+		return fmt.Errorf("checkpoint local database cache after table cleanup: %w", err)
+	}
+	if busy != 0 {
+		_ = cacheStore.Close()
+		return errors.New("local database cache cleanup could not truncate its write-ahead log")
+	}
 	s.cache = cache
 	return nil
+}
+
+func (c *localCache) loadMetadata(ctx context.Context) error {
+	rows, err := c.store.readDB.QueryContext(ctx, `SELECT table_name, synced_at, watermark FROM cache_meta`)
+	if err != nil {
+		return err
+	}
+	allowed := make(map[string]struct{}, len(cacheTables()))
+	for _, table := range cacheTables() {
+		allowed[table] = struct{}{}
+	}
+	metadata := make(map[string]cacheTableMetadata, len(allowed))
+	for rows.Next() {
+		var table, stamp, watermark string
+		if err := rows.Scan(&table, &stamp, &watermark); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if _, ok := allowed[table]; !ok {
+			continue
+		}
+		syncedAt, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			continue
+		}
+		metadata[table] = cacheTableMetadata{syncedAt: syncedAt.UTC(), watermark: watermark}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.metadata = metadata
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *localCache) prepareSchema(ctx context.Context, legacySync string) error {
+	timestamp, legacyValid := time.Time{}, false
+	if parsed, err := time.Parse(time.RFC3339Nano, legacySync); err == nil {
+		timestamp, legacyValid = parsed.UTC(), true
+	}
+	err := c.store.Write(ctx, func(tx *sql.Tx) error {
+		for _, table := range []string{"app_secrets", "audit_log", "rate_limits"} {
+			if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+table); err != nil {
+				return fmt.Errorf("remove excluded cache table %s: %w", table, err)
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM cache_meta WHERE table_name=?`, table); err != nil {
+				return err
+			}
+		}
+		if len(c.metadata) != 0 || !legacyValid {
+			return nil
+		}
+		stamp := timestamp.Format(time.RFC3339Nano)
+		for _, table := range cacheTables() {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?, '') ON CONFLICT(table_name) DO NOTHING`, table, stamp); err != nil {
+				return fmt.Errorf("migrate cache metadata for %s: %w", table, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return c.loadMetadata(ctx)
 }
 
 // StartCacheSync performs an initial replica sync and keeps it fresh in the background.
@@ -181,24 +283,25 @@ func (s *Store) IsEmpty(ctx context.Context) (bool, error) {
 	if s == nil || !s.remote {
 		return false, errors.New("remote database emptiness check requires libSQL")
 	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
+	defer cancel()
 	empty := true
-	err := s.Read(ctx, func(ctx context.Context, reader Reader) error {
-		for _, table := range cacheTables() {
-			var count int64
-			if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
-				if strings.Contains(strings.ToLower(err.Error()), "no such table") {
-					continue
-				}
-				return fmt.Errorf("count remote table %s: %w", table, err)
+	for _, table := range schemaTables() {
+		var count int64
+		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+DatabaseObjectName(table, "libsql")).Scan(&count); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+				continue
 			}
-			if count != 0 {
-				empty = false
-				return nil
-			}
+			return false, fmt.Errorf("count remote table %s: %w", table, err)
 		}
-		return nil
-	})
-	return empty, err
+		if count != 0 {
+			empty = false
+			break
+		}
+	}
+	return empty, nil
 }
 
 // SeedFromSQLite copies an extracted server.db into an empty remote database only.
@@ -216,7 +319,7 @@ func (s *Store) SeedFromSQLite(ctx context.Context, path string) (bool, error) {
 	}
 	seeded := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		for _, table := range cacheTables() {
+		for _, table := range schemaTables() {
 			var count int64
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
 				return fmt.Errorf("count remote table %s: %w", table, err)
@@ -225,7 +328,7 @@ func (s *Store) SeedFromSQLite(ctx context.Context, path string) (bool, error) {
 				return nil
 			}
 		}
-		for _, table := range cacheTables() {
+		for _, table := range schemaTables() {
 			columns, err := databaseTableColumns(ctx, source.readDB, table)
 			if err != nil {
 				return err
@@ -271,13 +374,30 @@ func (s *Store) SeedFromSQLite(ctx context.Context, path string) (bool, error) {
 func (c *localCache) usable(now time.Time) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return !c.dirty && !c.lastSync.IsZero() && now.Sub(c.lastSync) <= c.maxAge
+	if c.dirty || len(c.metadata) != len(cacheTables()) {
+		return false
+	}
+	for _, table := range cacheTables() {
+		metadata, ok := c.metadata[table]
+		if !ok || metadata.syncedAt.IsZero() || now.Sub(metadata.syncedAt) > c.maxAge {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *localCache) hasSnapshot() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return !c.lastSync.IsZero() && !c.dirty
+	if c.dirty || len(c.metadata) != len(cacheTables()) {
+		return false
+	}
+	for _, table := range cacheTables() {
+		if metadata, ok := c.metadata[table]; !ok || metadata.syncedAt.IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 // UsingOfflineCache reports whether startup accepted an existing cache while libSQL was unavailable.
@@ -291,8 +411,9 @@ func (s *Store) UsingOfflineCache() bool {
 		return false
 	}
 	s.cache.mu.RLock()
-	defer s.cache.mu.RUnlock()
-	return s.cache.offline && !s.cache.lastSync.IsZero() && !s.cache.dirty
+	offline := s.cache.offline && !s.cache.dirty
+	s.cache.mu.RUnlock()
+	return offline && s.cache.hasSnapshot()
 }
 
 // HasLocalCache reports whether this store owns a configured SQLite replica.
@@ -326,11 +447,15 @@ func (c *localCache) setDirty(dirty bool) {
 func (c *localCache) setStale() {
 	c.mu.Lock()
 	c.lastSync = time.Time{}
+	c.metadata = make(map[string]cacheTableMetadata)
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), defaultWriteTimeout)
 	defer cancel()
 	if err := c.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO citylist_cache_state(key,value) VALUES('last_sync','') ON CONFLICT(key) DO UPDATE SET value=''`)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO citylist_cache_state(key,value) VALUES('last_sync','') ON CONFLICT(key) DO UPDATE SET value=''`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM cache_meta`)
 		return err
 	}); err != nil {
 		slog.Warn("persist local cache stale state failed", "error", err)
@@ -342,8 +467,19 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 		return errors.New("cache sync requires a remote database")
 	}
 	tables := cacheTables()
+	if len(tables) == 0 {
+		return errors.New("cache sync has no eligible schema tables")
+	}
+	c.mu.RLock()
+	previous := make(map[string]cacheTableMetadata, len(c.metadata))
+	for table, metadata := range c.metadata {
+		previous[table] = metadata
+	}
+	c.mu.RUnlock()
+	syncedAt := time.Now().UTC()
+	stamp := syncedAt.Format(time.RFC3339Nano)
+	nextMetadata := make(map[string]cacheTableMetadata, len(tables))
 	err := c.store.Write(ctx, func(tx *sql.Tx) error {
-		remoteKeys := make(map[string]map[string][]any, len(tables))
 		for _, table := range tables {
 			primaryKey, err := cachePrimaryKeyColumns(ctx, tx, table)
 			if err != nil {
@@ -353,31 +489,80 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 			if err != nil {
 				return err
 			}
-			rows, err := remote.readDB.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM `+DatabaseObjectName(table, "libsql"))
+			remoteTable := DatabaseObjectName(table, "libsql")
+			columnRows, err := remote.readDB.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM `+remoteTable+` WHERE 1=0`)
 			if err != nil {
 				return fmt.Errorf("read remote table %s: %w", table, err)
 			}
-			remoteColumns, err := rows.Columns()
+			remoteColumns, err := columnRows.Columns()
 			if err != nil {
-				_ = rows.Close()
+				_ = columnRows.Close()
 				return fmt.Errorf("read remote columns for %s: %w", table, err)
 			}
+			if err := columnRows.Close(); err != nil {
+				return fmt.Errorf("close remote column check for %s: %w", table, err)
+			}
 			if strings.Join(remoteColumns, ",") != strings.Join(columns, ",") {
-				_ = rows.Close()
 				return fmt.Errorf("remote table %s has a different column set than the local cache", table)
 			}
 			for _, column := range remoteColumns {
 				if !simpleIdentifier(column) {
-					_ = rows.Close()
 					return fmt.Errorf("remote table %s has an invalid column name", table)
 				}
+			}
+
+			remoteKeys := make(map[string][]any)
+			keyRows, err := remote.readDB.QueryContext(ctx, `SELECT `+strings.Join(primaryKey, ",")+` FROM `+remoteTable)
+			if err != nil {
+				return fmt.Errorf("read remote keys for %s: %w", table, err)
+			}
+			for keyRows.Next() {
+				values := make([]any, len(primaryKey))
+				destinations := make([]any, len(values))
+				for index := range values {
+					destinations[index] = &values[index]
+				}
+				if err := keyRows.Scan(destinations...); err != nil {
+					_ = keyRows.Close()
+					return fmt.Errorf("scan remote keys for %s: %w", table, err)
+				}
+				remoteKeys[cacheKey(values)] = values
+			}
+			if err := keyRows.Err(); err != nil {
+				_ = keyRows.Close()
+				return fmt.Errorf("iterate remote keys for %s: %w", table, err)
+			}
+			if err := keyRows.Close(); err != nil {
+				return fmt.Errorf("close remote keys for %s: %w", table, err)
+			}
+
+			updatedAt := false
+			for _, column := range columns {
+				if column == "updated_at" {
+					updatedAt = true
+					break
+				}
+			}
+			watermark := previous[table].watermark
+			query := `SELECT ` + strings.Join(columns, ",") + ` FROM ` + remoteTable
+			var args []any
+			if updatedAt && watermark != "" {
+				value, err := decodeCacheWatermark(watermark)
+				if err != nil {
+					return fmt.Errorf("decode cache watermark for %s: %w", table, err)
+				}
+				query += ` WHERE updated_at >= ?`
+				args = append(args, value)
+			}
+			rows, err := remote.readDB.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("read remote table %s: %w", table, err)
 			}
 			placeholders := make([]string, len(columns))
 			for i := range placeholders {
 				placeholders[i] = "?"
 			}
-			query := `INSERT OR REPLACE INTO ` + table + ` (` + strings.Join(columns, ",") + `) VALUES (` + strings.Join(placeholders, ",") + `)`
-			remoteKeys[table] = make(map[string][]any)
+			insertQuery := `INSERT OR REPLACE INTO ` + table + ` (` + strings.Join(columns, ",") + `) VALUES (` + strings.Join(placeholders, ",") + `)`
 			for rows.Next() {
 				values := make([]any, len(columns))
 				destinations := make([]any, len(columns))
@@ -389,17 +574,7 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 					return fmt.Errorf("scan remote table %s: %w", table, err)
 				}
 				keyValues := cacheKeyValues(columns, primaryKey, values)
-				key := cacheKey(keyValues)
-				remoteKeys[table][key] = keyValues
-				matches, err := cachedRowMatches(ctx, tx, table, columns, values)
-				if err != nil {
-					_ = rows.Close()
-					return fmt.Errorf("compare cached table %s: %w", table, err)
-				}
-				if matches {
-					continue
-				}
-				if _, err := tx.ExecContext(ctx, query, values...); err != nil {
+				if _, err := tx.ExecContext(ctx, insertQuery, values...); err != nil {
 					_ = rows.Close()
 					return &cacheRowSyncError{table: table, primaryKey: primaryKey, keyValues: keyValues, cause: fmt.Errorf("write cached table %s: %w", table, err)}
 				}
@@ -411,13 +586,20 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 			if err := rows.Close(); err != nil {
 				return fmt.Errorf("close remote table %s: %w", table, err)
 			}
-		}
-		for i := len(tables) - 1; i >= 0; i-- {
-			table := tables[i]
-			primaryKey, err := cachePrimaryKeyColumns(ctx, tx, table)
-			if err != nil {
-				return err
+			if updatedAt {
+				var latest any
+				if err := remote.readDB.QueryRowContext(ctx, `SELECT MAX(updated_at) FROM `+remoteTable).Scan(&latest); err != nil {
+					return fmt.Errorf("read update watermark for %s: %w", table, err)
+				}
+				watermark = ""
+				if latest != nil {
+					watermark, err = encodeCacheWatermark(latest)
+					if err != nil {
+						return fmt.Errorf("encode update watermark for %s: %w", table, err)
+					}
+				}
 			}
+
 			selection := `SELECT ` + strings.Join(primaryKey, ",") + ` FROM ` + table
 			localRows, err := tx.QueryContext(ctx, selection)
 			if err != nil {
@@ -434,7 +616,7 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 					_ = localRows.Close()
 					return fmt.Errorf("scan cached keys for %s: %w", table, err)
 				}
-				if _, exists := remoteKeys[table][cacheKey(values)]; !exists {
+				if _, exists := remoteKeys[cacheKey(values)]; !exists {
 					stale = append(stale, values)
 				}
 			}
@@ -455,8 +637,11 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 					return fmt.Errorf("delete stale cached row from %s: %w", table, err)
 				}
 			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?,?) ON CONFLICT(table_name) DO UPDATE SET synced_at=excluded.synced_at, watermark=excluded.watermark`, table, stamp, watermark); err != nil {
+				return fmt.Errorf("save cache metadata for %s: %w", table, err)
+			}
+			nextMetadata[table] = cacheTableMetadata{syncedAt: syncedAt, watermark: watermark}
 		}
-		stamp := time.Now().UTC().Format(time.RFC3339Nano)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO citylist_cache_state(key,value) VALUES('last_sync',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, stamp); err != nil {
 			return fmt.Errorf("save cache sync timestamp: %w", err)
 		}
@@ -469,7 +654,8 @@ func (c *localCache) sync(ctx context.Context, remote *Store) error {
 		return err
 	}
 	c.mu.Lock()
-	c.lastSync = time.Now().UTC()
+	c.lastSync = syncedAt
+	c.metadata = nextMetadata
 	c.dirty = false
 	c.mu.Unlock()
 	return nil
@@ -575,20 +761,6 @@ func cacheKey(values []any) string {
 	return key.String()
 }
 
-func cachedRowMatches(ctx context.Context, tx *sql.Tx, table string, columns []string, values []any) (bool, error) {
-	conditions := make([]string, len(columns))
-	for index, column := range columns {
-		conditions[index] = column + " IS ?"
-	}
-	query := `SELECT 1 FROM ` + table + ` WHERE ` + strings.Join(conditions, " AND ") + ` LIMIT 1`
-	var exists int
-	err := tx.QueryRowContext(ctx, query, values...).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 func (c *localCache) clear(ctx context.Context) error {
 	tables := cacheTables()
 	err := c.store.Write(ctx, func(tx *sql.Tx) error {
@@ -597,8 +769,14 @@ func (c *localCache) clear(ctx context.Context) error {
 				return err
 			}
 		}
-		return nil
+		_, err := tx.ExecContext(ctx, `DELETE FROM cache_meta`)
+		return err
 	})
+	if err == nil {
+		c.mu.Lock()
+		c.metadata = make(map[string]cacheTableMetadata)
+		c.mu.Unlock()
+	}
 	return err
 }
 
@@ -619,7 +797,7 @@ func (c *localCache) deleteRow(ctx context.Context, table string, primaryKey []s
 	})
 }
 
-func cacheTables() []string {
+func schemaTables() []string {
 	tables := make([]string, 0, len(schemaStatements))
 	for _, statement := range schemaStatements {
 		upper := strings.ToUpper(strings.TrimSpace(statement))
@@ -636,6 +814,72 @@ func cacheTables() []string {
 		}
 	}
 	return tables
+}
+
+func cacheTables() []string {
+	excluded := map[string]struct{}{
+		"app_secrets": {},
+		"audit_log":   {},
+		"rate_limits": {},
+	}
+	var tables []string
+	for _, table := range schemaTables() {
+		if _, skip := excluded[table]; !skip {
+			tables = append(tables, table)
+		}
+	}
+	return tables
+}
+
+type encodedCacheWatermark struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+func encodeCacheWatermark(value any) (string, error) {
+	encoded := encodedCacheWatermark{}
+	switch typed := value.(type) {
+	case int64:
+		encoded.Kind, encoded.Value = "int64", strconv.FormatInt(typed, 10)
+	case int:
+		encoded.Kind, encoded.Value = "int64", strconv.Itoa(typed)
+	case float64:
+		encoded.Kind, encoded.Value = "float64", strconv.FormatFloat(typed, 'g', -1, 64)
+	case string:
+		encoded.Kind, encoded.Value = "string", typed
+	case []byte:
+		encoded.Kind, encoded.Value = "bytes", string(typed)
+	case time.Time:
+		encoded.Kind, encoded.Value = "time", typed.UTC().Format(time.RFC3339Nano)
+	default:
+		return "", fmt.Errorf("unsupported updated_at value type %T", value)
+	}
+	data, err := json.Marshal(encoded)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func decodeCacheWatermark(value string) (any, error) {
+	var encoded encodedCacheWatermark
+	if err := json.Unmarshal([]byte(value), &encoded); err != nil {
+		return nil, err
+	}
+	switch encoded.Kind {
+	case "int64":
+		return strconv.ParseInt(encoded.Value, 10, 64)
+	case "float64":
+		return strconv.ParseFloat(encoded.Value, 64)
+	case "string":
+		return encoded.Value, nil
+	case "bytes":
+		return []byte(encoded.Value), nil
+	case "time":
+		return time.Parse(time.RFC3339Nano, encoded.Value)
+	default:
+		return nil, fmt.Errorf("unknown watermark value type %q", encoded.Kind)
+	}
 }
 
 func isRemoteUnavailable(err error) bool {

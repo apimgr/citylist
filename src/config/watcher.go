@@ -33,6 +33,7 @@ type ConfigReloadCallback func(previous, next *Config, restartRequired []string)
 type ConfigWatcher struct {
 	configPath string
 	callback   ConfigReloadCallback
+	audit      func(string, []string) error
 	interval   time.Duration
 	debounce   time.Duration
 
@@ -42,6 +43,13 @@ type ConfigWatcher struct {
 	restart   map[string]string
 	baseline  map[string]string
 	pending   []string
+}
+
+// SetAuditCallback records validated and rejected file changes without values.
+func (w *ConfigWatcher) SetAuditCallback(callback func(string, []string) error) {
+	w.mu.Lock()
+	w.audit = callback
+	w.mu.Unlock()
 }
 
 // NewConfigWatcher creates a watcher using the already-loaded configuration as
@@ -115,11 +123,13 @@ func (w *ConfigWatcher) checkForChanges(ctx context.Context) error {
 		return nil
 	}
 	if err := validateReloadDropins(w.configPath); err != nil {
+		w.auditReload("config.reload_rejected", rejectedConfigKeys(w.configPath, w.currentConfig()))
 		return err
 	}
 
-	next, err := Load(w.configPath)
+	next, err := LoadFile(w.configPath)
 	if err != nil {
+		w.auditReload("config.reload_rejected", rejectedConfigKeys(w.configPath, w.currentConfig()))
 		return err
 	}
 	loadedSignature, err := configurationFilesSignature(w.configPath)
@@ -145,7 +155,9 @@ func (w *ConfigWatcher) checkForChanges(ctx context.Context) error {
 	if len(restartRequired) > 0 {
 		log.Printf("Configuration changes require restart to take effect: %s", strings.Join(restartRequired, ", "))
 	}
+	changedKeys := changedConfigKeys(previous, next)
 	if err := w.callback(previous, next, restartRequired); err != nil {
+		w.auditReload("config.reload_rejected", changedKeys)
 		return fmt.Errorf("apply configuration reload: %w", err)
 	}
 
@@ -155,7 +167,82 @@ func (w *ConfigWatcher) checkForChanges(ctx context.Context) error {
 	w.restart = nextRestart
 	w.pending = changedSettings(w.baseline, nextRestart)
 	w.mu.Unlock()
+	w.auditReload("config.file_changed", changedKeys)
 	return nil
+}
+
+func (w *ConfigWatcher) auditReload(event string, keys []string) {
+	w.mu.RLock()
+	callback := w.audit
+	w.mu.RUnlock()
+	if callback == nil {
+		return
+	}
+	if err := callback(event, append([]string(nil), keys...)); err != nil {
+		log.Printf("configuration audit event failed: %v", err)
+	}
+}
+
+func (w *ConfigWatcher) currentConfig() *Config {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.current
+}
+
+func changedConfigKeys(previous, next *Config) []string {
+	before := flattenedConfig(previous)
+	after := flattenedConfig(next)
+	return changedSettings(before, after)
+}
+
+func flattenedConfig(cfg *Config) map[string]string {
+	result := make(map[string]string)
+	if cfg == nil {
+		return result
+	}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return result
+	}
+	values, err := decodeConfigMap(data)
+	if err != nil {
+		return result
+	}
+	flattenConfigValues(result, values)
+	return result
+}
+
+func rejectedConfigKeys(configPath string, current *Config) []string {
+	data, err := readMergedConfig(configPath)
+	if err != nil {
+		return nil
+	}
+	values, err := decodeConfigMap(data)
+	if err != nil {
+		return nil
+	}
+	after := make(map[string]string)
+	flattenConfigValues(after, values)
+	return changedSettings(flattenedConfig(current), after)
+}
+
+func flattenConfigValues(result map[string]string, values map[string]any) {
+	var visit func(string, any)
+	visit = func(prefix string, value any) {
+		if object, ok := value.(map[string]any); ok {
+			for key, child := range object {
+				name := key
+				if prefix != "" {
+					name = prefix + "." + key
+				}
+				visit(name, child)
+			}
+			return
+		}
+		encoded, _ := yaml.Marshal(value)
+		result[prefix] = string(encoded)
+	}
+	visit("", values)
 }
 
 // PendingRestart reports whether restart-only settings differ from process start.

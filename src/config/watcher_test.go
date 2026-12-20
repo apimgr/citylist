@@ -240,17 +240,17 @@ func TestWaitForConfigDebounceStopsOnContextCancel(t *testing.T) {
 
 func writeWatcherFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func loadWatcherInitial(t *testing.T, path string) *Config {
 	t.Helper()
-	cfg, err := Load(path)
+	cfg, err := LoadFile(path)
 	if err != nil {
 		t.Fatalf("load initial config: %v", err)
 	}

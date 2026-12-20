@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -157,19 +158,7 @@ func Prune(ctx context.Context, options RetentionOptions) ([]string, error) {
 		}
 	}
 	sort.Slice(fulls, func(i, j int) bool { return files[fulls[i]].date.After(files[fulls[j]].date) })
-	keepSpecial(files, fulls, func(file backupFile) bool { return file.date.Month() == time.January && file.date.Day() == 1 }, options.KeepYearly)
-	keepSpecial(files, fulls, func(file backupFile) bool { return file.date.Day() == 1 }, options.KeepMonthly)
-	keepSpecial(files, fulls, func(file backupFile) bool { return file.date.Weekday() == time.Sunday }, options.KeepWeekly)
-	dailyKept := 0
-	for _, index := range fulls {
-		if files[index].keep {
-			continue
-		}
-		if dailyKept < options.MaxBackups {
-			files[index].keep = true
-			dailyKept++
-		}
-	}
+	keepFullBackups(files, fulls, options)
 	for index := range files {
 		if files[index].name == options.ProjectName+"-daily.tar.gz" || files[index].name == options.ProjectName+"-daily.tar.gz.enc" ||
 			files[index].name == options.ProjectName+"-hourly.tar.gz" || files[index].name == options.ProjectName+"-hourly.tar.gz.enc" {
@@ -216,7 +205,7 @@ func Prune(ctx context.Context, options RetentionOptions) ([]string, error) {
 			if err != nil {
 				return deleted, err
 			}
-			if protectedBase[files[index].name] {
+			if protectedBase[files[index].name] || isRollingIncremental(options.ProjectName, files[index].name) {
 				continue
 			}
 			if err := deleteBackup(files[index], "maximum total size", options.OnDelete); err != nil {
@@ -229,27 +218,47 @@ func Prune(ctx context.Context, options RetentionOptions) ([]string, error) {
 			}
 		}
 		if total > capBytes {
-			return deleted, fmt.Errorf("backup size cap is %d bytes but %d bytes remain in protected backups", capBytes, total)
+			slog.Warn("backup.cap_exceeded_protected_restore_set", "cap_bytes", capBytes, "protected_bytes", total)
 		}
 	}
 	return deleted, nil
 }
 
-func keepSpecial(files []backupFile, fulls []int, match func(backupFile) bool, count int) {
-	if count <= 0 {
-		return
-	}
-	kept := 0
+func isRollingIncremental(project, name string) bool {
+	return name == project+"-daily.tar.gz" || name == project+"-daily.tar.gz.enc" ||
+		name == project+"-hourly.tar.gz" || name == project+"-hourly.tar.gz.enc"
+}
+
+func keepFullBackups(files []backupFile, fulls []int, options RetentionOptions) {
+	kept := map[string]int{}
 	for _, index := range fulls {
-		if !match(files[index]) {
-			continue
+		category, limit := backupRetentionCategory(files[index].date, options), options.MaxBackups
+		switch category {
+		case "yearly":
+			limit = options.KeepYearly
+		case "monthly":
+			limit = options.KeepMonthly
+		case "weekly":
+			limit = options.KeepWeekly
 		}
-		files[index].keep = true
-		kept++
-		if kept == count {
-			return
+		if kept[category] < limit {
+			files[index].keep = true
+			kept[category]++
 		}
 	}
+}
+
+func backupRetentionCategory(date time.Time, options RetentionOptions) string {
+	if options.KeepYearly > 0 && date.Month() == time.January && date.Day() == 1 {
+		return "yearly"
+	}
+	if options.KeepMonthly > 0 && date.Day() == 1 {
+		return "monthly"
+	}
+	if options.KeepWeekly > 0 && date.Weekday() == time.Sunday {
+		return "weekly"
+	}
+	return "daily"
 }
 
 func backupDate(name, project string, fallback time.Time) time.Time {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -70,6 +71,40 @@ func TestRegisteredPagesAndErrorsConformToHTMLRequirements(t *testing.T) {
 			s.renderError(rec, req, status, "private error details")
 			assertPageConformance(t, rec.Body.Bytes(), "/error-test", nil)
 		})
+	}
+}
+
+func TestPageTemplatesUseSharedShellWithoutDuplicateChrome(t *testing.T) {
+	entries, err := templateFS.ReadDir("template/page")
+	if err != nil {
+		t.Fatalf("read page templates: %v", err)
+	}
+	classAttributes := regexp.MustCompile(`class="([^"]*)"`)
+	forbidden := map[string]bool{
+		"header": true, "nav-brand": true, "nav-links": true, "nav-toggle": true,
+		"nav-checkbox": true, "nav-panel": true, "nav-overlay": true, "nav-close": true,
+		"footer": true, "footer-links": true, "header-actions": true,
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".tmpl") {
+			continue
+		}
+		path := "template/page/" + entry.Name()
+		contents, err := templateFS.ReadFile(path)
+		if err != nil {
+			t.Errorf("read %s: %v", path, err)
+			continue
+		}
+		for _, attribute := range classAttributes.FindAllStringSubmatch(string(contents), -1) {
+			for _, className := range strings.Fields(attribute[1]) {
+				if forbidden[className] {
+					t.Errorf("%s duplicates shared shell class %q", path, className)
+				}
+			}
+		}
+		if strings.Contains(string(contents), "/static/js/app.js") {
+			t.Errorf("%s includes the shared application script", path)
+		}
 	}
 }
 
@@ -142,6 +177,138 @@ func TestRenderedPageStoresTranslatedOfflineStrings(t *testing.T) {
 	}
 }
 
+func TestSharedShellBannerDrawerAndPreferencesFormOrder(t *testing.T) {
+	for _, path := range []string{"/", "/server/preferences"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Header.Set("Accept", "text/html")
+			response := httptest.NewRecorder()
+			testServer(t).Router().ServeHTTP(response, request)
+			doc, err := htmlparser.Parse(bytes.NewReader(response.Body.Bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body *htmlparser.Node
+			walkHTML(doc, func(node *htmlparser.Node) {
+				if node.Type == htmlparser.ElementNode && node.Data == "body" {
+					body = node
+				}
+			})
+			if body == nil {
+				t.Fatal("rendered document has no body")
+			}
+			children := elementChildren(body)
+			indexOf := func(match func(*htmlparser.Node) bool) int {
+				for index, child := range children {
+					if match(child) {
+						return index
+					}
+				}
+				return -1
+			}
+			headerIndex := indexOf(func(node *htmlparser.Node) bool { return node.Data == "header" && hasClass(node, "site-header") })
+			mainIndex := indexOf(func(node *htmlparser.Node) bool { return node.Data == "main" })
+			panelIndex := indexOf(func(node *htmlparser.Node) bool { return node.Data == "nav" && hasClass(node, "nav-panel") })
+			if headerIndex < 0 || mainIndex < 0 || panelIndex <= mainIndex {
+				t.Fatalf("shared chrome order is invalid: header=%d main=%d drawer=%d", headerIndex, mainIndex, panelIndex)
+			}
+			for _, child := range children {
+				if child.Data == "aside" && hasClass(child, "cookie-banner") && indexOf(func(candidate *htmlparser.Node) bool { return candidate == child }) >= headerIndex {
+					t.Error("cookie consent banner appears after the header")
+				}
+			}
+			var headerNav, drawer *htmlparser.Node
+			navCloseCount := 0
+			walkHTML(body, func(node *htmlparser.Node) {
+				if node.Type != htmlparser.ElementNode {
+					return
+				}
+				if node.Data == "nav" && hasClass(node, "nav-links") {
+					headerNav = node
+				}
+				if node.Data == "nav" && hasClass(node, "nav-panel") {
+					drawer = node
+				}
+				if node.Data == "label" && hasClass(node, "nav-close") {
+					navCloseCount++
+				}
+			})
+			if headerNav == nil || drawer == nil {
+				t.Fatal("shared header navigation or mobile drawer is missing")
+			}
+			headerLinks := elementChildren(headerNav)
+			var drawerLinks []*htmlparser.Node
+			for _, child := range elementChildren(drawer) {
+				if child.Data == "label" && hasClass(child, "nav-close") {
+					continue
+				}
+				if child.Data != "a" {
+					t.Errorf("mobile drawer contains unexpected element %q", child.Data)
+					continue
+				}
+				drawerLinks = append(drawerLinks, child)
+			}
+			if navCloseCount != 1 || len(headerLinks) != len(drawerLinks) {
+				t.Fatalf("mobile drawer must contain one close label and the same navigation links: close=%d header=%d drawer=%d", navCloseCount, len(headerLinks), len(drawerLinks))
+			}
+			for index, headerLink := range headerLinks {
+				if headerLink.Data != "a" || attrValue(headerLink, "href") != attrValue(drawerLinks[index], "href") || attrValue(headerLink, "aria-current") != attrValue(drawerLinks[index], "aria-current") {
+					t.Errorf("mobile drawer link %d does not match the ordered desktop link: header=%q/%q drawer=%q/%q", index, attrValue(headerLink, "href"), attrValue(headerLink, "aria-current"), attrValue(drawerLinks[index], "href"), attrValue(drawerLinks[index], "aria-current"))
+				}
+			}
+			if path == "/server/preferences" {
+				postForms := 0
+				for _, node := range nodesIn(body) {
+					if node.Type == htmlparser.ElementNode && node.Data == "form" && strings.EqualFold(attrValue(node, "method"), http.MethodPost) {
+						postForms++
+					}
+				}
+				if postForms != 1 {
+					t.Errorf("preferences page has %d POST forms; want one consolidated form", postForms)
+				}
+			}
+		})
+	}
+}
+
+func TestFallbackErrorIsMinimalAndLanguageIndependent(t *testing.T) {
+	for _, accept := range []string{"text/html", "application/json"} {
+		t.Run(accept, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/error-test", nil)
+			request.Header.Set("Accept", accept)
+			request.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+			response := httptest.NewRecorder()
+			writeFallbackError(response, request, http.StatusInternalServerError)
+			if response.Code != http.StatusInternalServerError {
+				t.Fatalf("fallback status = %d, want 500", response.Code)
+			}
+			body := response.Body.String()
+			if accept == "application/json" {
+				if !strings.Contains(body, `"ok":false`) || !strings.Contains(body, `"error":"SERVER_ERROR"`) || !strings.Contains(body, `"message":"Internal Server Error"`) || strings.Contains(body, `"status"`) {
+					t.Fatalf("fallback JSON is not the canonical minimal error envelope: %s", body)
+				}
+				return
+			}
+			for _, required := range []string{`lang="en"`, "<main>", "<h1>500 Internal Server Error</h1>", `href="/">Home</a>`} {
+				if !strings.Contains(body, required) {
+					t.Errorf("fallback HTML is missing %q: %s", required, body)
+				}
+			}
+			for _, forbidden := range []string{`lang="fr"`, `<header`, `<footer`, `theme-`} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("fallback HTML unexpectedly depends on translated/theme chrome (%q): %s", forbidden, body)
+				}
+			}
+		})
+	}
+}
+
+func nodesIn(root *htmlparser.Node) []*htmlparser.Node {
+	nodes := make([]*htmlparser.Node, 0)
+	walkHTML(root, func(node *htmlparser.Node) { nodes = append(nodes, node) })
+	return nodes
+}
+
 func clearDynamicCSRF(node *htmlparser.Node) {
 	walkHTML(node, func(child *htmlparser.Node) {
 		if child.Type != htmlparser.ElementNode || child.Data != "input" || attrValue(child, "name") != "csrf_token" {
@@ -170,7 +337,7 @@ func renderHeaderForConformance(t *testing.T, s *Server) *htmlparser.Node {
 	}
 	var header *htmlparser.Node
 	walkHTML(doc, func(node *htmlparser.Node) {
-		if node.Type == htmlparser.ElementNode && node.Data == "header" && hasClass(node, "header") {
+		if node.Type == htmlparser.ElementNode && node.Data == "header" && hasClass(node, "site-header") {
 			header = node
 		}
 	})
@@ -189,6 +356,7 @@ func assertPageConformance(t *testing.T, body []byte, path string, resolveLink f
 	var nodes []*htmlparser.Node
 	walkHTML(doc, func(node *htmlparser.Node) { nodes = append(nodes, node) })
 	mainCount, h1Count := 0, 0
+	pageTitle := ""
 	var mainNode, headerNode *htmlparser.Node
 	ids := make(map[string]bool)
 	labels := make(map[string]bool)
@@ -203,8 +371,13 @@ func assertPageConformance(t *testing.T, body []byte, path string, resolveLink f
 			mainNode = node
 		case "h1":
 			h1Count++
+			pageTitle = strings.Join(strings.Fields(nodeText(node)), " ")
+		case "h2":
+			if title := strings.Join(strings.Fields(nodeText(node)), " "); pageTitle != "" && strings.EqualFold(title, pageTitle) {
+				t.Errorf("%s repeats the page title in a card heading", path)
+			}
 		case "header":
-			if hasClass(node, "header") {
+			if hasClass(node, "site-header") {
 				headerNode = node
 			}
 		case "label":
@@ -344,7 +517,7 @@ func assertHeaderElements(t *testing.T, path string, header *htmlparser.Node) {
 		t.Errorf("%s header has %d direct elements, want 4 built-in elements and an optional operator fragment", path, len(children))
 		return
 	}
-	want := []struct{ tag, class string }{{"a", "nav-brand"}, {"nav", "nav-links"}, {"label", "nav-toggle"}, {"div", "header-actions"}}
+	want := []struct{ tag, class string }{{"a", "site-brand"}, {"nav", "nav-links"}, {"label", "nav-toggle"}, {"div", "site-header-actions"}}
 	for index, expected := range want {
 		if children[index].Data != expected.tag || !hasClass(children[index], expected.class) {
 			t.Errorf("%s header element %d = <%s class=%q>, want <%s class=%q>", path, index+1, children[index].Data, attrValue(children[index], "class"), expected.tag, expected.class)

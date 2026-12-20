@@ -22,6 +22,7 @@ type autoDiscoverServerInfo struct {
 }
 
 func (s *Server) handleAutoDiscover(w http.ResponseWriter, r *http.Request) {
+	cliVersions := s.refreshCLIBinaryVersions()
 	response := autoDiscoverResponse{
 		Server: autoDiscoverServerInfo{
 			Name:       s.brandTitle(),
@@ -30,7 +31,7 @@ func (s *Server) handleAutoDiscover(w http.ResponseWriter, r *http.Request) {
 			APIVersion: s.cfg.Server.APIVersion,
 			Domain:     s.cfg.Server.FQDN,
 		},
-		CLIVersions:   map[string]cliBinaryVersion{},
+		CLIVersions:   cliVersions,
 		CLIMinVersion: s.cfg.Server.Update.CLIMinVersion,
 	}
 	s.respondJSON(w, http.StatusOK, response)

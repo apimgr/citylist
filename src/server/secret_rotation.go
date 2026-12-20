@@ -449,7 +449,8 @@ func reEncryptTokenRows(ctx context.Context, store *database.Store, current, pre
 	for {
 		var rowsAffected int
 		err := store.Write(ctx, func(tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, `SELECT id,token_enc FROM api_tokens WHERE id>? ORDER BY id LIMIT 500`, last)
+			column := store.TokenIDColumn()
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT %s,token_enc FROM api_tokens WHERE %s>? ORDER BY %s LIMIT 500`, column, column, column), last)
 			if err != nil {
 				return err
 			}
@@ -485,7 +486,7 @@ func reEncryptTokenRows(ctx context.Context, store *database.Store, current, pre
 					if e != nil {
 						return e
 					}
-					if _, e = tx.ExecContext(ctx, `UPDATE api_tokens SET token_enc=? WHERE id=?`, sealed, row.id); e != nil {
+					if _, e = tx.ExecContext(ctx, fmt.Sprintf(`UPDATE api_tokens SET token_enc=? WHERE %s=?`, column), sealed, row.id); e != nil {
 						return e
 					}
 				}

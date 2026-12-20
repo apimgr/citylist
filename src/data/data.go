@@ -2,7 +2,7 @@ package data
 
 import "embed"
 
-//go:embed *.json
+//go:embed *.json US.zip
 var EmbeddedData embed.FS
 
 // ReadFile reads an embedded data file

@@ -10,28 +10,58 @@ random_suffix() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 CONTAINER="citylist-$(random_suffix)"
 PACKAGE_CONTAINER="citylist-$(random_suffix)"
 NETWORK="citylist-image-check-net-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"
+NETWORK_CREATED=false
 TOR_STATUS=""
 OUTBOUND=false
 
+create_network() {
+  second=254
+  while [ "$second" -ge 252 ]; do
+    third=0
+    while [ "$third" -le 255 ]; do
+      if docker network create --driver bridge --subnet "10.$second.$third.0/24" "$NETWORK" >/dev/null 2>&1; then
+        NETWORK_CREATED=true
+        return 0
+      fi
+      third=$((third + 1))
+    done
+    second=$((second - 1))
+  done
+  echo 'FAIL: unable to create a Docker network with an available private subnet' >&2
+  return 1
+}
+
 case "$TIMEOUT" in
-  ''|*[!0-9]*) echo "FAIL: TOR_BOOTSTRAP_TIMEOUT must be a positive integer" >&2; exit 1 ;;
+  '' | *[!0-9]*)
+    echo "FAIL: TOR_BOOTSTRAP_TIMEOUT must be a positive integer" >&2
+    exit 1
+    ;;
 esac
-[ "$TIMEOUT" -gt 0 ] || { echo "FAIL: TOR_BOOTSTRAP_TIMEOUT must be a positive integer" >&2; exit 1; }
+[ "$TIMEOUT" -gt 0 ] || {
+  echo "FAIL: TOR_BOOTSTRAP_TIMEOUT must be a positive integer" >&2
+  exit 1
+}
 case "$RUN_TIMEOUT" in
-  ''|*[!0-9]*) echo "FAIL: DOCKER_TIMEOUT must be a positive integer" >&2; exit 1 ;;
+  '' | *[!0-9]*)
+    echo "FAIL: DOCKER_TIMEOUT must be a positive integer" >&2
+    exit 1
+    ;;
 esac
-[ "$RUN_TIMEOUT" -gt 0 ] || { echo "FAIL: DOCKER_TIMEOUT must be a positive integer" >&2; exit 1; }
+[ "$RUN_TIMEOUT" -gt 0 ] || {
+  echo "FAIL: DOCKER_TIMEOUT must be a positive integer" >&2
+  exit 1
+}
 
 cleanup() {
-	docker stop --time 60 "$CONTAINER" >/dev/null 2>&1 || true
-	docker rm "$CONTAINER" >/dev/null 2>&1 || true
-  docker network rm "$NETWORK" >/dev/null 2>&1 || true
+  docker stop --time 60 "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm "$CONTAINER" >/dev/null 2>&1 || true
+  if [ "$NETWORK_CREATED" = true ]; then docker network rm "$NETWORK" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-docker network create --driver bridge "$NETWORK" >/dev/null
+create_network
 # shellcheck disable=SC2016
 timeout -k 30 "$RUN_TIMEOUT" docker run --rm --name "$PACKAGE_CONTAINER" --network "$NETWORK" --memory=128m --cpus=0.5 --entrypoint sh "$IMAGE" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'
 timeout -k 30 "$RUN_TIMEOUT" docker run -d --name "$CONTAINER" --network "$NETWORK" --memory=2g --cpus=2 --stop-timeout=60 "$IMAGE" >/dev/null
@@ -46,8 +76,8 @@ while [ "$elapsed" -le "$TIMEOUT" ]; do
   TOR_STATUS=$(printf '%s\n' "$health" | sed -nE '/"tor"[[:space:]]*:/,/^[[:space:]]*\}/s/^[[:space:]]*"status"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
   case "$TOR_STATUS" in
     healthy) exit 0 ;;
-    starting|unavailable) : ;;
-    error|disabled)
+    starting | unavailable) : ;;
+    error | disabled)
       echo "FAIL: image Tor health status is $TOR_STATUS" >&2
       exit 1
       ;;

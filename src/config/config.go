@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -29,11 +30,24 @@ var (
 // Config holds the application configuration
 type Config struct {
 	Server           ServerConfig `yaml:"server"`
+	CLI              CLIConfig    `yaml:"cli"`
 	Web              WebConfig    `yaml:"web"`
 	Data             DataConfig   `yaml:"data"`
 	Output           OutputConfig `yaml:"output"`
 	InitialToken     string       `yaml:"-"`
 	GeneratedSecrets []string     `yaml:"-"`
+	ServerTokenInvalid bool       `yaml:"-"`
+}
+
+// CLIConfig contains settings for serving operator-provisioned CLI releases.
+type CLIConfig struct {
+	BinaryDownload CLIBinaryDownloadConfig `yaml:"binary_download"`
+}
+
+// CLIBinaryDownloadConfig controls where CLI release assets are served and whether downloads require a token.
+type CLIBinaryDownloadConfig struct {
+	Dir         string `yaml:"dir"`
+	RequireAuth bool   `yaml:"require_auth"`
 }
 
 // OutputConfig controls optional terminal output behavior.
@@ -84,16 +98,94 @@ type GeoIPConfig struct {
 type WebConfig struct {
 	UI            WebUIConfig         `yaml:"ui"`
 	Robots        WebRobotsConfig     `yaml:"robots"`
+	HSTS          WebHSTSConfig       `yaml:"hsts"`
+	CSP           WebCSPConfig        `yaml:"csp"`
 	Headers       WebHeadersConfig    `yaml:"headers"`
+	Reports       WebReportsConfig    `yaml:"reports"`
 	Security      WebSecurityConfig   `yaml:"security"`
 	APIContact    string              `yaml:"api_contact"`
 	Announcements AnnouncementsConfig `yaml:"announcements"`
 }
 
+// WebCSPConfig controls Content Security Policy directives and reporting.
+type WebCSPConfig struct {
+	Enabled                bool    `yaml:"enabled"`
+	Mode                   string  `yaml:"mode"`
+	DefaultSrcExtra        string  `yaml:"default_src_extra"`
+	ScriptSrcExtra         string  `yaml:"script_src_extra"`
+	StyleSrcExtra          string  `yaml:"style_src_extra"`
+	ImgSrcExtra            string  `yaml:"img_src_extra"`
+	FontSrcExtra           string  `yaml:"font_src_extra"`
+	ConnectSrcExtra        string  `yaml:"connect_src_extra"`
+	MediaSrcExtra          string  `yaml:"media_src_extra"`
+	WorkerSrcExtra         string  `yaml:"worker_src_extra"`
+	ManifestSrcExtra       string  `yaml:"manifest_src_extra"`
+	FrameSrcExtra          string  `yaml:"frame_src_extra"`
+	FrameAncestorsExtra    string  `yaml:"frame_ancestors_extra"`
+	BaseURIExtra           string  `yaml:"base_uri_extra"`
+	FormActionExtra        string  `yaml:"form_action_extra"`
+	ObjectSrcExtra         string  `yaml:"object_src_extra"`
+	DefaultSrcOverride     string  `yaml:"default_src_override"`
+	ScriptSrcOverride      string  `yaml:"script_src_override"`
+	StyleSrcOverride       string  `yaml:"style_src_override"`
+	ImgSrcOverride         string  `yaml:"img_src_override"`
+	FontSrcOverride        string  `yaml:"font_src_override"`
+	ConnectSrcOverride     string  `yaml:"connect_src_override"`
+	MediaSrcOverride       string  `yaml:"media_src_override"`
+	WorkerSrcOverride      string  `yaml:"worker_src_override"`
+	ManifestSrcOverride    string  `yaml:"manifest_src_override"`
+	FrameSrcOverride       string  `yaml:"frame_src_override"`
+	FrameAncestorsOverride string  `yaml:"frame_ancestors_override"`
+	BaseURIOverride        string  `yaml:"base_uri_override"`
+	FormActionOverride     string  `yaml:"form_action_override"`
+	ObjectSrcOverride      string  `yaml:"object_src_override"`
+	ReportsEnabled         bool    `yaml:"reports_enabled"`
+	ReportsSampleRate      float64 `yaml:"reports_sample_rate"`
+}
+
+// WebHSTSConfig controls HTTP Strict Transport Security.
+type WebHSTSConfig struct {
+	Enabled           bool `yaml:"enabled"`
+	MaxAgeSeconds     int  `yaml:"max_age_seconds"`
+	IncludeSubdomains bool `yaml:"include_subdomains"`
+	Preload           bool `yaml:"preload"`
+}
+
+// WebReportsConfig controls public browser report intake.
+type WebReportsConfig struct {
+	RateLimitPerMinute  int `yaml:"rate_limit_per_minute"`
+	RateLimitPerIPBurst int `yaml:"rate_limit_per_ip_burst"`
+}
+
 // WebHeadersConfig controls handling of browser privacy signals.
 type WebHeadersConfig struct {
-	HonorSecGPC bool `yaml:"honor_sec_gpc"`
-	HonorDNT    bool `yaml:"honor_dnt"`
+	COOP                    string              `yaml:"coop"`
+	COEP                    string              `yaml:"coep"`
+	CORP                    string              `yaml:"corp"`
+	OriginAgentCluster      bool                `yaml:"origin_agent_cluster"`
+	CrossDomainPolicies     string              `yaml:"cross_domain_policies"`
+	DNSPrefetchControl      string              `yaml:"dns_prefetch_control"`
+	HonorSecGPC             bool                `yaml:"honor_sec_gpc"`
+	HonorDNT                bool                `yaml:"honor_dnt"`
+	SecFetchValidation      bool                `yaml:"sec_fetch_validation"`
+	ServerTimingInDebugOnly bool                `yaml:"server_timing_in_debug_only"`
+	ClearSiteData           ClearSiteDataConfig `yaml:"clear_site_data"`
+	NEL                     NELConfig           `yaml:"nel"`
+}
+
+// ClearSiteDataConfig controls optional browser storage clearing behavior.
+type ClearSiteDataConfig struct {
+	OnTokenRevocation   bool `yaml:"on_token_revocation"`
+	OnConsentWithdrawal bool `yaml:"on_consent_withdrawal"`
+	ExecutionContexts   bool `yaml:"execution_contexts"`
+}
+
+// NELConfig controls Network Error Logging report generation.
+type NELConfig struct {
+	Enabled           bool    `yaml:"enabled"`
+	MaxAgeSeconds     int     `yaml:"max_age_seconds"`
+	IncludeSubdomains bool    `yaml:"include_subdomains"`
+	SampleRate        float64 `yaml:"sample_rate"`
 }
 
 // AnnouncementsConfig controls server-rendered site-wide notices.
@@ -115,43 +207,79 @@ type Announcement struct {
 
 // ServerConfig holds server-specific configuration
 type ServerConfig struct {
-	Port           string                    `yaml:"port"`
-	BaseURL        string                    `yaml:"baseurl"`
-	Daemonize      bool                      `yaml:"daemonize"`
-	Token          string                    `yaml:"token,omitempty"`
-	Database       DatabaseConfig            `yaml:"database"`
-	Cache          CacheConfig               `yaml:"cache"`
-	SSL            SSLConfig                 `yaml:"ssl"`
-	FQDN           string                    `yaml:"fqdn"`
-	Address        string                    `yaml:"address"`
-	Mode           string                    `yaml:"mode"`
-	APIVersion     string                    `yaml:"api_version"`
-	RateLimit      RateLimitConfig           `yaml:"rate_limit"`
-	Update         UpdateConfig              `yaml:"update"`
-	Scheduler      SchedulerConfig           `yaml:"scheduler"`
-	Backup         BackupConfig              `yaml:"backup"`
-	Restore        RestoreConfig             `yaml:"restore"`
-	Tor            TorConfig                 `yaml:"tor"`
-	I2P            I2PConfig                 `yaml:"i2p"`
-	Healthz        HealthzConfig             `yaml:"healthz"`
-	Metrics        MetricsConfig             `yaml:"metrics"`
-	Logs           LogsConfig                `yaml:"logs"`
-	Compliance     ComplianceConfig          `yaml:"compliance"`
-	Maintenance    MaintenanceConfig         `yaml:"maintenance"`
-	Logging        LoggingConfig             `yaml:"logging"`
-	Security       SecurityConfig            `yaml:"security"`
-	I18n           I18nConfig                `yaml:"i18n"`
-	TrustedProxies TrustedProxiesConfig      `yaml:"trusted_proxies"`
-	Privacy        PrivacyConfig             `yaml:"privacy"`
-	Tokens         TokensConfig              `yaml:"tokens"`
-	Contact        ServerContactConfig       `yaml:"contact"`
-	Pages          PagesConfig               `yaml:"pages"`
-	Notifications  ServerNotificationsConfig `yaml:"notifications"`
-	CORS           CORSConfig                `yaml:"cors"`
-	Branding       BrandingConfig            `yaml:"branding"`
-	Tracking       TrackingConfig            `yaml:"tracking"`
-	SEO            SEOConfig                 `yaml:"seo"`
-	GeoIP          GeoIPConfig               `yaml:"geoip"`
+	CommandArgs        []string                  `yaml:"-"`
+	RuntimePaths       RuntimePaths              `yaml:"-"`
+	Web                WebConfig                 `yaml:"-"`
+	Data               DataConfig                `yaml:"-"`
+	Output             OutputConfig              `yaml:"-"`
+	ProjectName        string                    `yaml:"-"`
+	InternalName       string                    `yaml:"-"`
+	BuildVersion       string                    `yaml:"-"`
+	BuildCommitID      string                    `yaml:"-"`
+	BuildEpoch         string                    `yaml:"-"`
+	OfficialSite       string                    `yaml:"-"`
+	Language           string                    `yaml:"-"`
+	LocaleLanguage     string                    `yaml:"-"`
+	ColorMode          string                    `yaml:"-"`
+	ShellCommand       string                    `yaml:"-"`
+	ServiceCommand     string                    `yaml:"-"`
+	MaintenanceCommand string                    `yaml:"-"`
+	UpdateCommand      string                    `yaml:"-"`
+	DebugEnabled       bool                      `yaml:"-"`
+	VersionRequested   bool                      `yaml:"-"`
+	StatusRequested    bool                      `yaml:"-"`
+	HelpRequested      bool                      `yaml:"-"`
+	IncludeSSL         bool                      `yaml:"-"`
+	IncludeData        bool                      `yaml:"-"`
+	PortExplicit       bool                      `yaml:"-"`
+	AddressExplicit    bool                      `yaml:"-"`
+	BaseURLExplicit    bool                      `yaml:"-"`
+	DebugExplicit      bool                      `yaml:"-"`
+	UpdateExplicit     bool                      `yaml:"-"`
+	I2PExplicit        bool                      `yaml:"-"`
+	I2PFlagValue       string                    `yaml:"-"`
+	PortFromEnv        bool                      `yaml:"-"`
+	AddressFromEnv     bool                      `yaml:"-"`
+	DaemonChild        bool                      `yaml:"-"`
+	NoColor            bool                      `yaml:"-"`
+	Port               string                    `yaml:"port"`
+	BaseURL            string                    `yaml:"baseurl"`
+	Daemonize          bool                      `yaml:"daemonize"`
+	Token              string                    `yaml:"token,omitempty"`
+	Database           DatabaseConfig            `yaml:"database"`
+	Cache              CacheConfig               `yaml:"cache"`
+	SSL                SSLConfig                 `yaml:"ssl"`
+	FQDN               string                    `yaml:"fqdn"`
+	Address            string                    `yaml:"address"`
+	Mode               string                    `yaml:"mode"`
+	APIVersion         string                    `yaml:"api_version"`
+	RateLimit          RateLimitConfig           `yaml:"rate_limit"`
+	CSRF               CSRFConfig                `yaml:"csrf"`
+	Update             UpdateConfig              `yaml:"update"`
+	Scheduler          SchedulerConfig           `yaml:"scheduler"`
+	Backup             BackupConfig              `yaml:"backup"`
+	Restore            RestoreConfig             `yaml:"restore"`
+	Tor                TorConfig                 `yaml:"tor"`
+	I2P                I2PConfig                 `yaml:"i2p"`
+	Healthz            HealthzConfig             `yaml:"healthz"`
+	Metrics            MetricsConfig             `yaml:"metrics"`
+	Logs               LogsConfig                `yaml:"logs"`
+	Compliance         ComplianceConfig          `yaml:"compliance"`
+	Maintenance        MaintenanceConfig         `yaml:"maintenance"`
+	Logging            LoggingConfig             `yaml:"logging"`
+	Security           SecurityConfig            `yaml:"security"`
+	I18n               I18nConfig                `yaml:"i18n"`
+	TrustedProxies     TrustedProxiesConfig      `yaml:"trusted_proxies"`
+	Privacy            PrivacyConfig             `yaml:"privacy"`
+	Tokens             TokensConfig              `yaml:"tokens"`
+	Contact            ServerContactConfig       `yaml:"contact"`
+	Pages              PagesConfig               `yaml:"pages"`
+	Notifications      ServerNotificationsConfig `yaml:"notifications"`
+	CORS               CORSConfig                `yaml:"cors"`
+	Branding           BrandingConfig            `yaml:"branding"`
+	Tracking           TrackingConfig            `yaml:"tracking"`
+	SEO                SEOConfig                 `yaml:"seo"`
+	GeoIP              GeoIPConfig               `yaml:"geoip"`
 }
 
 type RateLimitConfig struct {
@@ -166,6 +294,13 @@ type RateLimitConfig struct {
 type RateLimitRule struct {
 	Requests int `yaml:"requests"`
 	Window   int `yaml:"window"`
+}
+
+// CSRFConfig controls validation for cookie-authenticated frontend writes.
+type CSRFConfig struct {
+	Enabled     bool     `yaml:"enabled"`
+	Secure      string   `yaml:"secure"`
+	ExemptPaths []string `yaml:"exempt_paths"`
 }
 
 // CacheConfig describes the optional memory or Redis-compatible cache.
@@ -320,6 +455,20 @@ type SEOConfig struct {
 	OpenGraph      OpenGraphConfig    `yaml:"opengraph"`
 	Twitter        TwitterConfig      `yaml:"twitter"`
 	Verification   VerificationConfig `yaml:"verification"`
+	Sitemap        SitemapSEOConfig   `yaml:"sitemap"`
+	Feed           FeedSEOConfig      `yaml:"feed"`
+}
+
+// SitemapSEOConfig controls the public sitemap size and image entries.
+type SitemapSEOConfig struct {
+	MaxURLs       int  `yaml:"max_urls"`
+	IncludeImages bool `yaml:"include_images"`
+}
+
+// FeedSEOConfig controls the public syndication feed title and item limit.
+type FeedSEOConfig struct {
+	MaxItems int    `yaml:"max_items"`
+	Title    string `yaml:"title"`
 }
 
 // VerificationConfig contains validated site ownership verification values.
@@ -467,6 +616,14 @@ type ServerNotificationsConfig struct {
 	Email         EmailNotificationConfig         `yaml:"email"`
 	DiskLow       DiskLowNotificationConfig       `yaml:"disk_low"`
 	DatabaseError DatabaseErrorNotificationConfig `yaml:"database_error"`
+	WebUI         WebUINotificationConfig         `yaml:"webui"`
+}
+
+// WebUINotificationConfig controls public toast timing.
+type WebUINotificationConfig struct {
+	Position        string `yaml:"position"`
+	Duration        int    `yaml:"duration"`
+	WarningDuration int    `yaml:"warning_duration"`
 }
 
 // DatabaseErrorNotificationConfig controls scheduled database connectivity alerts.
@@ -557,7 +714,6 @@ type PrivacyConsentConfig struct {
 	MessageIfSold         string               `yaml:"message_if_sold"`
 	Policy                PrivacyPolicyConfig  `yaml:"policy"`
 	Buttons               ConsentButtonsConfig `yaml:"buttons"`
-	Position              string               `yaml:"position"`
 	ShowPreferences       bool                 `yaml:"show_preferences"`
 	PreferencesText       string               `yaml:"preferences_text"`
 }
@@ -646,11 +802,13 @@ type SchedulerTask struct {
 	Enabled     bool   `yaml:"enabled"`
 	RetryOnFail bool   `yaml:"retry_on_fail"`
 	RetryDelay  string `yaml:"retry_delay"`
+	Timeout     string `yaml:"timeout"`
 }
 
 // BackupConfig controls archive encryption, retention and disk safeguards.
 type BackupConfig struct {
 	EncryptionPassword string                `yaml:"encryption_password,omitempty"`
+	PasswordUnreadable bool                  `yaml:"-" json:"-"`
 	Retention          BackupRetentionConfig `yaml:"retention"`
 	DiskThreshold      int                   `yaml:"disk_threshold"`
 }
@@ -941,13 +1099,15 @@ type WebSecurityConfig struct {
 
 // DefaultConfig returns a configuration with sensible defaults
 func DefaultConfig() *Config {
-	return &Config{
+	cfg := &Config{
+		CLI: CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
 		Server: ServerConfig{
 			Port:       "",
 			BaseURL:    "/",
 			Address:    "[::]",
 			Mode:       "production",
 			APIVersion: "v1",
+			CSRF:       CSRFConfig{Enabled: true, Secure: "auto", ExemptPaths: []string{}},
 			RateLimit: RateLimitConfig{
 				Read:        RateLimitRule{Requests: 120, Window: 60},
 				Write:       RateLimitRule{Requests: 10, Window: 60},
@@ -970,6 +1130,8 @@ func DefaultConfig() *Config {
 				TitleSeparator: " - ",
 				OpenGraph:      OpenGraphConfig{Enabled: true, Type: "website"},
 				Twitter:        TwitterConfig{Enabled: true, Card: "summary_large_image"},
+				Sitemap:        SitemapSEOConfig{MaxURLs: 50000},
+				Feed:           FeedSEOConfig{MaxItems: 50},
 			},
 			Maintenance: MaintenanceConfig{
 				SelfHealing: MaintenanceSelfHealingConfig{RetryInterval: "30s"},
@@ -984,25 +1146,24 @@ func DefaultConfig() *Config {
 			Scheduler: SchedulerConfig{
 				Timezone: "America/New_York", CatchUpWindow: "1h",
 				Tasks: map[string]SchedulerTask{
-					"ssl_renewal":            {Schedule: "0 3 * * *", Enabled: true},
-					"geoip_update":           {Schedule: "0 3 * * 0", Enabled: true},
-					"blocklist_update":       {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-					"security_cleanup":       {Schedule: "30 3 * * *", Enabled: true},
-					"keyserver_retry":        {Schedule: "@every 15m", Enabled: true},
-					"cve_update":             {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-					"update_check":           {Schedule: "0 6 * * *", Enabled: true},
-					"token_cleanup":          {Schedule: "@every 15m", Enabled: true},
-					"log_rotation":           {Schedule: "0 0 * * *", Enabled: true},
-					"backup_daily":           {Schedule: "0 2 * * *", Enabled: true},
-					"backup_hourly":          {Schedule: "@hourly", Enabled: false},
-					"disk_check":             {Schedule: "@every 5m", Enabled: true},
-					"healthcheck_self":       {Schedule: "@every 5m", Enabled: true},
-					"database_check":         {Schedule: "@every 1m", Enabled: true},
-					"branding_image_refresh": {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-					"tor_health":             {Schedule: "@every 10m", Enabled: true},
-					"i2p_health":             {Schedule: "@every 10m", Enabled: true},
-					"dataset_health":         {Schedule: "@every 60s", Enabled: true},
-					"maintenance_health":     {Schedule: "@every 10s", Enabled: true},
+					"ssl_renewal":        {Schedule: "0 3 * * *", Enabled: true},
+					"geoip_update":       {Schedule: "0 3 * * 0", Enabled: true},
+					"blocklist_update":   {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+					"security_cleanup":   {Schedule: "30 3 * * *", Enabled: true},
+					"keyserver_retry":    {Schedule: "@every 15m", Enabled: true},
+					"cve_update":         {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+					"update_check":       {Schedule: "0 6 * * *", Enabled: true},
+					"token_cleanup":      {Schedule: "@every 15m", Enabled: true},
+					"log_rotation":       {Schedule: "0 0 * * *", Enabled: true},
+					"backup_daily":       {Schedule: "0 2 * * *", Enabled: true},
+					"backup_hourly":      {Schedule: "@hourly", Enabled: false},
+					"disk_check":         {Schedule: "@every 5m", Enabled: true},
+					"healthcheck_self":   {Schedule: "@every 5m", Enabled: true},
+					"database_check":     {Schedule: "@every 1m", Enabled: true},
+					"tor_health":         {Schedule: "@every 10m", Enabled: true},
+					"i2p_health":         {Schedule: "@every 10m", Enabled: true},
+					"dataset_health":     {Schedule: "@every 60s", Enabled: true},
+					"maintenance_health": {Schedule: "@every 10s", Enabled: true},
 				},
 			},
 			Tor: TorConfig{
@@ -1034,7 +1195,7 @@ func DefaultConfig() *Config {
 					MessageIfSold:         "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data may be shared with or sold to third parties as described in our Privacy Policy.",
 					Policy:                PrivacyPolicyConfig{Text: "Privacy Policy", URL: "/server/privacy"},
 					Buttons:               ConsentButtonsConfig{Decline: "Decline", Accept: "I Agree"},
-					Position:              "bottom", ShowPreferences: true, PreferencesText: "Manage Preferences",
+					ShowPreferences:       true, PreferencesText: "Manage Preferences",
 				},
 				Cookies: PrivacyCookiesConfig{
 					Essential:   PrivacyCookieCategory{Enabled: true, Description: "Required for the site to function. Includes security tokens (CSRF) and site preferences. These cookies are strictly necessary and cannot be disabled."},
@@ -1082,7 +1243,7 @@ Tool tips and input limits:
 - random_city: takes no arguments and returns one embedded city record.
 - dataset_stats: takes no arguments and returns dataset statistics.
 - city_count: takes no arguments and returns the number of city records.`}},
-			Notifications: ServerNotificationsConfig{DiskLow: DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, CheckInterval: "5m", Repeat: "24h"}, DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, CheckInterval: "1m", Repeat: "24h"}, Email: EmailNotificationConfig{
+			Notifications: ServerNotificationsConfig{WebUI: WebUINotificationConfig{Position: "top-right", Duration: 3, WarningDuration: 5}, DiskLow: DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, CheckInterval: "5m", Repeat: "24h"}, DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, CheckInterval: "1m", Repeat: "24h"}, Email: EmailNotificationConfig{
 				SMTP: SMTPConfig{Port: 587, TLS: "auto"},
 				Events: map[string]bool{
 					"startup": false, "shutdown": false, "backup_complete": false, "backup_failed": true,
@@ -1099,6 +1260,7 @@ Tool tips and input limits:
 			},
 			Database: DatabaseConfig{
 				Driver: "sqlite",
+				Cache:  DatabaseCacheConfig{OfflineMode: true},
 				Pool: DatabasePoolConfig{
 					MaxOpen:     25,
 					MaxIdle:     5,
@@ -1136,8 +1298,16 @@ Tool tips and input limits:
 		},
 		Web: WebConfig{
 			APIContact:    "https://github.com/apimgr/citylist/issues",
+			Reports:       WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
+			HSTS:          WebHSTSConfig{Enabled: true, MaxAgeSeconds: 63072000, IncludeSubdomains: true, Preload: true},
+			CSP:           WebCSPConfig{Enabled: true, ReportsEnabled: true, ReportsSampleRate: 1},
 			Announcements: AnnouncementsConfig{Enabled: true, Messages: []Announcement{}},
-			Headers:       WebHeadersConfig{HonorSecGPC: true},
+			Headers: WebHeadersConfig{
+				COOP: "unsafe-none", COEP: "unsafe-none", CORP: "cross-origin", OriginAgentCluster: true,
+				CrossDomainPolicies: "none", HonorSecGPC: true, SecFetchValidation: true, ServerTimingInDebugOnly: true,
+				ClearSiteData: ClearSiteDataConfig{OnTokenRevocation: true, OnConsentWithdrawal: true},
+				NEL:           NELConfig{Enabled: true, MaxAgeSeconds: 2592000, IncludeSubdomains: true, SampleRate: 1},
+			},
 			UI: WebUIConfig{
 				Theme:  "dark",
 				Accent: "",
@@ -1159,6 +1329,11 @@ Tool tips and input limits:
 			Trivy:       TrivyDataConfig{Enabled: false, Source: "ghcr.io/aquasecurity/trivy-db:2"},
 		},
 	}
+	for name, task := range cfg.Server.Scheduler.Tasks {
+		task.Timeout = "1h"
+		cfg.Server.Scheduler.Tasks[name] = task
+	}
+	return cfg
 }
 
 func boolValue(value bool) *bool { return &value }
@@ -1184,7 +1359,7 @@ func migrateYamlToYml(path string) error {
 }
 
 // Load loads configuration from a YAML file
-func Load(path string) (*Config, error) {
+func LoadFile(path string) (*Config, error) {
 	// Migrate .yaml to .yml if needed
 	if err := migrateYamlToYml(path); err != nil {
 		return nil, err
@@ -1243,6 +1418,9 @@ func Load(path string) (*Config, error) {
 	if err := NormalizeDatabaseConfig(&cfg.Server.Database); err != nil {
 		return cfg, err
 	}
+	if err := validateCSRF(cfg.Server.CSRF); err != nil {
+		return cfg, fmt.Errorf("invalid server.csrf configuration: %w", err)
+	}
 	if err := validateBlocklistSources(cfg.Server.Security.Blocklists.ExtraSources); err != nil {
 		return cfg, err
 	}
@@ -1256,9 +1434,11 @@ func Load(path string) (*Config, error) {
 	validateScheduler(cfg, path)
 	validateMaintenance(cfg, path)
 	validateDatabaseErrorNotification(cfg, path)
+	validateWebUINotifications(cfg, path)
 	validateTokens(cfg, path)
 	validateMetrics(cfg, path)
 	validateSEO(cfg, path)
+	validateWeb(cfg, path)
 	validatePrivacy(cfg, path)
 	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
 		log.Printf("invalid server.tracking configuration in %s; using defaults: %v", path, err)
@@ -1275,6 +1455,14 @@ func Load(path string) (*Config, error) {
 func validateSEO(cfg *Config, path string) {
 	defaults := DefaultConfig().Server.SEO
 	seo := &cfg.Server.SEO
+	if seo.Sitemap.MaxURLs < 1 || seo.Sitemap.MaxURLs > 50000 {
+		log.Printf("Invalid server.seo.sitemap.max_urls in %s; using defaults", path)
+		seo.Sitemap.MaxURLs = defaults.Sitemap.MaxURLs
+	}
+	if seo.Feed.MaxItems < 1 || seo.Feed.MaxItems > 200 {
+		log.Printf("Invalid server.seo.feed.max_items in %s; using defaults", path)
+		seo.Feed.MaxItems = defaults.Feed.MaxItems
+	}
 	if strings.TrimSpace(cfg.Server.Branding.Title) == "" {
 		log.Printf("Invalid server.branding.title in %s; using defaults", path)
 		cfg.Server.Branding.Title = DefaultConfig().Server.Branding.Title
@@ -1345,6 +1533,114 @@ func validateSEO(cfg *Config, path string) {
 	if cfg.Web.UI.Accent != "" && !accentColorPattern.MatchString(cfg.Web.UI.Accent) {
 		log.Printf("Invalid web.ui.accent in %s; ignoring value", path)
 		cfg.Web.UI.Accent = ""
+	}
+}
+
+func validateCSRF(cfg CSRFConfig) error {
+	if cfg.Secure != "" && cfg.Secure != "auto" && cfg.Secure != "true" && cfg.Secure != "false" {
+		return fmt.Errorf("secure must be auto, true, or false")
+	}
+	for _, pattern := range cfg.ExemptPaths {
+		if pattern == "" || !strings.HasPrefix(pattern, "/") || strings.ContainsAny(pattern, "?#") {
+			return fmt.Errorf("exempt_paths entries must be absolute frontend paths")
+		}
+		if strings.HasPrefix(pattern, "/api") || strings.HasPrefix(pattern, "/graphql") || pattern == "/mcp" || strings.HasPrefix(pattern, "/server/tor/") {
+			return fmt.Errorf("exempt_paths may not target backend or compatibility routes")
+		}
+		if _, err := pathpkg.Match(pattern, "/csrf-validation"); err != nil {
+			return fmt.Errorf("invalid exempt_paths glob %q: %w", pattern, err)
+		}
+	}
+	return nil
+}
+
+func validateWeb(cfg *Config, path string) {
+	defaults := DefaultConfig().Web
+	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
+		cfg.Web.Reports.RateLimitPerMinute = defaults.Reports.RateLimitPerMinute
+	}
+	if cfg.Web.Reports.RateLimitPerIPBurst <= 0 {
+		cfg.Web.Reports.RateLimitPerIPBurst = defaults.Reports.RateLimitPerIPBurst
+	}
+	if cfg.Web.HSTS.MaxAgeSeconds < 0 {
+		log.Printf("Invalid web.hsts.max_age_seconds in %s; using defaults", path)
+		cfg.Web.HSTS = defaults.HSTS
+	}
+	if cfg.Web.HSTS.Enabled && cfg.Web.HSTS.MaxAgeSeconds == 0 {
+		log.Printf("web.hsts.max_age_seconds is zero in %s; HSTS is disabled", path)
+	}
+	if cfg.Web.HSTS.Preload && (!cfg.Web.HSTS.IncludeSubdomains || cfg.Web.HSTS.MaxAgeSeconds < 31536000) {
+		log.Printf("Invalid web.hsts.preload in %s; disabling preload until HSTS requirements are met", path)
+		cfg.Web.HSTS.Preload = false
+	}
+	validateHeaderChoice := func(name string, value *string, fallback string, choices ...string) {
+		for _, choice := range choices {
+			if *value == choice {
+				return
+			}
+		}
+		log.Printf("Invalid web.headers.%s in %s; using defaults", name, path)
+		*value = fallback
+	}
+	header := &cfg.Web.Headers
+	validateHeaderChoice("coop", &header.COOP, defaults.Headers.COOP, "unsafe-none", "same-origin", "same-origin-allow-popups")
+	validateHeaderChoice("coep", &header.COEP, defaults.Headers.COEP, "unsafe-none", "require-corp", "credentialless")
+	validateHeaderChoice("corp", &header.CORP, defaults.Headers.CORP, "same-site", "same-origin", "cross-origin")
+	validateHeaderChoice("cross_domain_policies", &header.CrossDomainPolicies, defaults.Headers.CrossDomainPolicies, "none", "master-only", "by-content-type", "all")
+	validateHeaderChoice("dns_prefetch_control", &header.DNSPrefetchControl, defaults.Headers.DNSPrefetchControl, "", "on", "off")
+	if header.NEL.MaxAgeSeconds <= 0 {
+		header.NEL.MaxAgeSeconds = defaults.Headers.NEL.MaxAgeSeconds
+	}
+	if header.NEL.SampleRate < 0 || header.NEL.SampleRate > 1 {
+		log.Printf("Invalid web.headers.nel.sample_rate in %s; using defaults", path)
+		header.NEL.SampleRate = defaults.Headers.NEL.SampleRate
+	}
+	csp := &cfg.Web.CSP
+	if csp.Mode != "" && csp.Mode != "enforce" && csp.Mode != "report-only" {
+		log.Printf("Invalid web.csp.mode in %s; using automatic mode", path)
+		csp.Mode = ""
+	}
+	if csp.ReportsSampleRate < 0 || csp.ReportsSampleRate > 1 {
+		log.Printf("Invalid web.csp.reports_sample_rate in %s; using defaults", path)
+		csp.ReportsSampleRate = defaults.CSP.ReportsSampleRate
+	}
+	for _, item := range []struct {
+		name  string
+		value *string
+	}{
+		{"default_src_extra", &csp.DefaultSrcExtra},
+		{"script_src_extra", &csp.ScriptSrcExtra},
+		{"style_src_extra", &csp.StyleSrcExtra},
+		{"img_src_extra", &csp.ImgSrcExtra},
+		{"font_src_extra", &csp.FontSrcExtra},
+		{"connect_src_extra", &csp.ConnectSrcExtra},
+		{"media_src_extra", &csp.MediaSrcExtra},
+		{"worker_src_extra", &csp.WorkerSrcExtra},
+		{"manifest_src_extra", &csp.ManifestSrcExtra},
+		{"frame_src_extra", &csp.FrameSrcExtra},
+		{"frame_ancestors_extra", &csp.FrameAncestorsExtra},
+		{"base_uri_extra", &csp.BaseURIExtra},
+		{"form_action_extra", &csp.FormActionExtra},
+		{"object_src_extra", &csp.ObjectSrcExtra},
+		{"default_src_override", &csp.DefaultSrcOverride},
+		{"script_src_override", &csp.ScriptSrcOverride},
+		{"style_src_override", &csp.StyleSrcOverride},
+		{"img_src_override", &csp.ImgSrcOverride},
+		{"font_src_override", &csp.FontSrcOverride},
+		{"connect_src_override", &csp.ConnectSrcOverride},
+		{"media_src_override", &csp.MediaSrcOverride},
+		{"worker_src_override", &csp.WorkerSrcOverride},
+		{"manifest_src_override", &csp.ManifestSrcOverride},
+		{"frame_src_override", &csp.FrameSrcOverride},
+		{"frame_ancestors_override", &csp.FrameAncestorsOverride},
+		{"base_uri_override", &csp.BaseURIOverride},
+		{"form_action_override", &csp.FormActionOverride},
+		{"object_src_override", &csp.ObjectSrcOverride},
+	} {
+		if len(*item.value) > 2048 || strings.ContainsAny(*item.value, ";\r\n\x00") {
+			log.Printf("Invalid web.csp.%s in %s; ignoring value", item.name, path)
+			*item.value = ""
+		}
 	}
 }
 
@@ -1428,6 +1724,7 @@ func LoadBasic(path string) (*Config, error) {
 	validateScheduler(cfg, path)
 	validateMaintenance(cfg, path)
 	validateDatabaseErrorNotification(cfg, path)
+	validateWebUINotifications(cfg, path)
 	validateTokens(cfg, path)
 	validatePrivacy(cfg, path)
 	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
@@ -1488,11 +1785,6 @@ func validatePrivacy(cfg *Config, path string) {
 	}
 	if strings.TrimSpace(consent.PreferencesText) == "" {
 		consent.PreferencesText = consentDefaults.PreferencesText
-	}
-	consent.Position = strings.ToLower(strings.TrimSpace(consent.Position))
-	if consent.Position != "top" && consent.Position != "bottom" {
-		log.Printf("warning: invalid server.privacy.consent.position in %s; using bottom", path)
-		consent.Position = consentDefaults.Position
 	}
 }
 
@@ -1644,7 +1936,7 @@ func validateScheduler(cfg *Config, path string) {
 	defaults := DefaultConfig().Server.Scheduler
 	nonSkippable := map[string]struct{}{
 		"ssl_renewal": {}, "security_cleanup": {}, "keyserver_retry": {}, "token_cleanup": {},
-		"log_rotation": {}, "healthcheck_self": {}, "branding_image_refresh": {}, "dataset_health": {}, "maintenance_health": {},
+		"log_rotation": {}, "healthcheck_self": {}, "dataset_health": {}, "maintenance_health": {},
 	}
 	schedulerConfig := &cfg.Server.Scheduler
 	if legacyTask, ok := schedulerConfig.Tasks["pgp_publish_retry"]; ok {
@@ -1674,10 +1966,6 @@ func validateScheduler(cfg *Config, path string) {
 			log.Printf("warning: invalid server.scheduler.tasks.%s.schedule in %s; using %s", name, path, defaultTask.Schedule)
 			task.Schedule = defaultTask.Schedule
 		}
-		if name == "branding_image_refresh" && task.Schedule != defaultTask.Schedule {
-			log.Printf("warning: server.scheduler.tasks.%s has a fixed schedule in %s; using %s", name, path, defaultTask.Schedule)
-			task.Schedule = defaultTask.Schedule
-		}
 		if name == "dataset_health" && task.Schedule != defaultTask.Schedule {
 			log.Printf("warning: server.scheduler.tasks.%s has a fixed schedule in %s; using %s", name, path, defaultTask.Schedule)
 			task.Schedule = defaultTask.Schedule
@@ -1699,6 +1987,12 @@ func validateScheduler(cfg *Config, path string) {
 				log.Printf("warning: invalid server.scheduler.tasks.%s.retry_delay in %s; using %s", name, path, fallback)
 				task.RetryDelay = fallback
 			}
+		}
+		if timeout, err := time.ParseDuration(task.Timeout); err != nil || timeout <= 0 {
+			if task.Timeout != "" {
+				log.Printf("warning: invalid server.scheduler.tasks.%s.timeout in %s; using 1h", name, path)
+			}
+			task.Timeout = "1h"
 		}
 		schedulerConfig.Tasks[name] = task
 	}
@@ -1740,6 +2034,23 @@ func validateDatabaseErrorNotification(cfg *Config, path string) {
 	if repeat, err := time.ParseDuration(settings.Repeat); err != nil || repeat <= 0 {
 		log.Printf("warning: invalid server.notifications.database_error.repeat in %s; using %s", path, defaults.Repeat)
 		settings.Repeat = defaults.Repeat
+	}
+}
+
+func validateWebUINotifications(cfg *Config, path string) {
+	defaults := DefaultConfig().Server.Notifications.WebUI
+	settings := &cfg.Server.Notifications.WebUI
+	if settings.Position != "top-right" && settings.Position != "top-left" && settings.Position != "bottom-right" && settings.Position != "bottom-left" {
+		log.Printf("warning: invalid server.notifications.webui.position in %s; using %s", path, defaults.Position)
+		settings.Position = defaults.Position
+	}
+	if settings.Duration < 0 || settings.Duration > 3600 {
+		log.Printf("warning: invalid server.notifications.webui.duration in %s; using %d", path, defaults.Duration)
+		settings.Duration = defaults.Duration
+	}
+	if settings.WarningDuration < 0 || settings.WarningDuration > 3600 {
+		log.Printf("warning: invalid server.notifications.webui.warning_duration in %s; using %d", path, defaults.WarningDuration)
+		settings.WarningDuration = defaults.WarningDuration
 	}
 }
 

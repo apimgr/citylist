@@ -49,7 +49,8 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		mcpHTTPError(w, http.StatusForbidden, "FORBIDDEN", i18n.Translate(i18n.LangFromRequest(r), "errors.forbidden"))
 		return
 	}
-	if _, _, ok := s.resolveBearerToken(r, true); !ok {
+	identity, ok := s.resolveBearerIdentity(r, true)
+	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="citylist"`)
 		mcpErrorWithStatus(w, http.StatusUnauthorized, nil, -32000, i18n.Translate(i18n.LangFromRequest(r), "errors.unauthorized"), nil)
 		return
@@ -111,6 +112,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		if headerName, ok := decodeMCPName(r.Header.Get("Mcp-Name")); !ok || headerName != params.Name {
 			mcpErrorWithStatus(w, http.StatusBadRequest, message.ID, -32020, i18n.Translate(i18n.LangFromRequest(r), "mcp.errors.header_mismatch"), nil)
 			return
+		}
+		for _, tool := range s.mcpTools(i18n.LangFromRequest(r)) {
+			if tool.Name == params.Name && !mcpScopeAllowsTool(identity.Scope, tool) {
+				s.respondMCPInsufficientScope(w, r, message.ID)
+				return
+			}
 		}
 		result = s.mcpCall(params, r)
 	default:
@@ -257,6 +264,17 @@ func (s *Server) mcpTools(languages ...string) []mcpTool {
 	return tools
 }
 
+func mcpScopeAllowsTool(scope string, tool mcpTool) bool {
+	switch scope {
+	case "read":
+		return tool.Annotations["readOnlyHint"]
+	case "read-write", "global":
+		return true
+	default:
+		return false
+	}
+}
+
 func mcpObjectSchema(properties map[string]interface{}, required ...string) map[string]interface{} {
 	if properties == nil {
 		properties = map[string]interface{}{}
@@ -366,6 +384,11 @@ func mcpErrorWithStatus(w http.ResponseWriter, status int, id json.RawMessage, c
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "error": errorBody})
 }
 
+func (s *Server) respondMCPInsufficientScope(w http.ResponseWriter, r *http.Request, id json.RawMessage) {
+	w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+	mcpErrorWithStatus(w, http.StatusForbidden, id, -32003, i18n.Translate(i18n.LangFromRequest(r), "errors.forbidden"), nil)
+}
+
 func mcpHTTPError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -373,35 +396,39 @@ func mcpHTTPError(w http.ResponseWriter, status int, code, message string) {
 }
 
 type mcpHelpData struct {
-	Endpoint         string
-	APIAlias         string
-	RootAlias        string
-	Lang             string
-	LanguageName     string
-	Version          string
-	Dir              string
-	Theme            string
-	NextTheme        string
-	BaseURL          string
-	BrandTitle       string
-	SEOHead          template.HTML
-	HasAccent        bool
-	CurrentPath      string
-	ReturnTo         string
-	CSRFToken        string
-	ConsentBanner    template.HTML
-	SiteBanners      template.HTML
-	OperatorHeader   template.HTML
-	OperatorFooter   template.HTML
-	TrackingScript   template.HTML
-	TrackingNoscript template.HTML
-	ClaudeCommand    string
-	GenericConfig    string
-	ToolsListCommand string
-	Tools            []mcpHelpTool
-	Project          template.HTML
-	HasProject       bool
-	Text             map[string]string
+	Endpoint             string
+	APIAlias             string
+	RootAlias            string
+	Lang                 string
+	LanguageName         string
+	Version              string
+	Dir                  string
+	Theme                string
+	NextTheme            string
+	BaseURL              string
+	RuntimeCSSURL        string
+	ToastDuration        int
+	ToastWarningDuration int
+	ToastPosition        string
+	BrandTitle           string
+	SEOHead              template.HTML
+	HasAccent            bool
+	CurrentPath          string
+	ReturnTo             string
+	CSRFToken            string
+	ConsentBanner        template.HTML
+	SiteBanners          template.HTML
+	OperatorHeader       template.HTML
+	OperatorFooter       template.HTML
+	TrackingScript       template.HTML
+	TrackingNoscript     template.HTML
+	ClaudeCommand        string
+	GenericConfig        string
+	ToolsListCommand     string
+	Tools                []mcpHelpTool
+	Project              template.HTML
+	HasProject           bool
+	Text                 map[string]string
 }
 
 type mcpHelpTool struct {
@@ -417,37 +444,37 @@ var mcpHelpTemplate = template.Must(template.New("mcp-help").Funcs(template.Func
   <meta name="base-url" content="{{.BaseURL}}">
   {{.SEOHead}}
   <link rel="stylesheet" href="{{asset (printf "%s/static/css/common.css" .BaseURL)}}">
+  {{if .RuntimeCSSURL}}<link rel="stylesheet" href="{{.RuntimeCSSURL}}">{{end}}
   <link rel="stylesheet" href="{{asset (printf "%s/static/css/components.css" .BaseURL)}}">
-  {{if .HasAccent}}<link rel="stylesheet" href="{{asset (printf "%s/static/css/accent.css" .BaseURL)}}">{{end}}
 </head>
-<body>
+<body data-toast-position="{{.ToastPosition}}" data-toast-duration="{{.ToastDuration}}" data-toast-warning-duration="{{.ToastWarningDuration}}">
   {{.TrackingNoscript}}
   <a class="skip-link" href="#main-content">{{t .Lang "common.skip_main"}}</a>
   <a class="skip-link" href="#navigation">{{t .Lang "common.skip_navigation"}}</a>
-  {{.SiteBanners}}
+  <div data-js-banner-region>{{.ConsentBanner}}{{.SiteBanners}}</div>
   <input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-label="{{t .Lang "nav.toggle"}}">
-  <header class="header">
-    <a class="nav-brand" href="{{.BaseURL}}/">{{.BrandTitle}}</a>
+  <header class="site-header">
+    <a class="site-brand" href="{{.BaseURL}}/">{{.BrandTitle}}</a>
     <nav id="navigation" class="nav-links" aria-label="{{t .Lang "nav.main"}}">
-      <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
-      <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
-      <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
+      <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
+      <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
+      <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
     </nav>
     <label for="nav-toggle" class="nav-toggle" aria-hidden="true">☰</label>
-    <div class="header-actions">
+    <div class="site-header-actions">
       <a class="nav-link" href="{{.BaseURL}}/server/preferences">{{t .Lang "common.preferences"}}</a>
       <form class="theme-toggle-form" action="{{.BaseURL}}/server/preferences" method="post"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="redirect" value="{{.ReturnTo}}"><input type="hidden" name="theme" value="{{.NextTheme}}"><button class="btn btn-ghost" type="submit" aria-label="{{t .Lang "common.theme_toggle"}}">{{t .Lang "common.theme_toggle"}}</button></form>
     </div>
     {{.OperatorHeader}}
   </header>
-  <main id="main-content" class="container container-md page-shell">
-    <nav class="breadcrumb" aria-label="{{t .Lang "common.breadcrumb"}}"><a href="{{.BaseURL}}/server/help">{{t .Lang "common.help"}}</a></nav>
+  <main id="main-content" class="container container-md page-mcp-help">
+    <nav class="breadcrumb" aria-label="{{t .Lang "common.breadcrumb"}}"><a href="{{.BaseURL}}/server/help">{{t .Lang "nav.help"}}</a></nav>
     <article>
       <header class="page-header"><h1 class="page-title">{{index .Text "title"}}</h1><p class="page-lead">{{index .Text "page_lead"}}</p></header>
       <section class="section-card" id="overview" aria-labelledby="overview-title"><h2 id="overview-title">{{index .Text "overview_title"}}</h2><p>{{index .Text "overview_body"}}</p></section>
       <section class="section-card" id="endpoint" aria-labelledby="endpoint-title"><h2 id="endpoint-title">{{index .Text "endpoint_title"}}</h2><p>{{index .Text "endpoint_prompt"}}</p><div class="code-block"><code class="code-content selectable-url">{{.Endpoint}}</code><button type="button" class="copy-btn" data-copy="{{.Endpoint}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div><p>{{index .Text "aliases_label"}}</p><div class="code-block"><code class="code-content selectable-url">{{.APIAlias}}</code><button type="button" class="copy-btn" data-copy="{{.APIAlias}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div><div class="code-block"><code class="code-content selectable-url">{{.RootAlias}}</code><button type="button" class="copy-btn" data-copy="{{.RootAlias}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div></section>
-      <section class="section-card" id="authentication" aria-labelledby="authentication-title"><h2 id="authentication-title">{{index .Text "authentication_title"}}</h2><p>{{index .Text "authentication_body"}}</p></section>
-      <section class="section-card" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">{{index .Text "connect_title"}}</h2><p>{{index .Text "connect_intro"}}</p><h3>{{index .Text "claude_code_title"}}</h3><div class="code-block"><pre><code>{{.ClaudeCommand}}</code></pre><button type="button" class="copy-btn" data-copy="{{.ClaudeCommand}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div><h3>{{index .Text "generic_config_title"}}</h3><div class="code-block"><pre><code>{{.GenericConfig}}</code></pre><button type="button" class="copy-btn" data-copy="{{.GenericConfig}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div><p>{{index .Text "protocol_headers"}}</p><h3>{{index .Text "tools_list_title"}}</h3><div class="code-block"><pre><code>{{.ToolsListCommand}}</code></pre><button type="button" class="copy-btn" data-copy="{{.ToolsListCommand}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div></section>
+      <section class="section-card" id="authentication" aria-labelledby="authentication-title"><h2 id="authentication-title">{{index .Text "authentication_title"}}</h2><p class="long-string">{{index .Text "authentication_body"}}</p></section>
+      <section class="section-card" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">{{index .Text "connect_title"}}</h2><p>{{index .Text "connect_intro"}}</p><h3>{{index .Text "claude_code_title"}}</h3><div class="code-block"><pre tabindex="0" aria-label="{{index .Text "claude_code_title"}}"><code>{{.ClaudeCommand}}</code></pre><button type="button" class="copy-btn" data-copy="{{.ClaudeCommand}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div><h3>{{index .Text "generic_config_title"}}</h3><div class="code-block"><pre tabindex="0" aria-label="{{index .Text "generic_config_title"}}"><code>{{.GenericConfig}}</code></pre><button type="button" class="copy-btn" data-copy="{{.GenericConfig}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div><p>{{index .Text "protocol_headers"}}</p><h3>{{index .Text "tools_list_title"}}</h3><div class="code-block"><pre tabindex="0" aria-label="{{index .Text "tools_list_title"}}"><code>{{.ToolsListCommand}}</code></pre><button type="button" class="copy-btn" data-copy="{{.ToolsListCommand}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span></button></div></section>
       <section class="section-card" id="tools" aria-labelledby="tools-title"><h2 id="tools-title">{{index .Text "tools_title"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{index .Text "tool_column"}}</th><th scope="col">{{index .Text "description_column"}}</th></tr></thead><tbody>{{range .Tools}}<tr><th scope="row">{{.Name}}</th><td>{{.Description}}</td></tr>{{end}}</tbody></table></div></section>
       <section class="section-card" id="limits" aria-labelledby="limits-title"><h2 id="limits-title">{{index .Text "limits_title"}}</h2><p>{{index .Text "limits_body"}}</p></section>
       <section class="section-card" id="troubleshooting" aria-labelledby="troubleshooting-title"><h2 id="troubleshooting-title">{{index .Text "troubleshooting_title"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{index .Text "status_column"}}</th><th scope="col">{{index .Text "cause_fix_column"}}</th></tr></thead><tbody><tr><th scope="row">400</th><td>{{index .Text "http_400"}}</td></tr><tr><th scope="row">401</th><td>{{index .Text "http_401"}}</td></tr><tr><th scope="row">403</th><td>{{index .Text "http_403"}}</td></tr><tr><th scope="row">405</th><td>{{index .Text "http_405"}}</td></tr></tbody></table></div></section>
@@ -456,13 +483,13 @@ var mcpHelpTemplate = template.Must(template.New("mcp-help").Funcs(template.Func
   </main>
   <nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main"}}">
     <label for="nav-toggle" class="nav-close" role="button" tabindex="0" aria-label="{{t .Lang "nav.close"}}">✕</label>
-    <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
-    <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
-    <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
+    <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
+    <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
+    <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
   </nav>
   <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>
   {{.OperatorFooter}}
-  <footer class="footer">
+  <footer class="site-footer">
     <nav class="footer-links" aria-label="{{t .Lang "nav.footer"}}">
       <a href="{{.BaseURL}}/server/about">{{t .Lang "nav.about"}}</a>
       <a href="{{.BaseURL}}/server/help">{{t .Lang "nav.help"}}</a>
@@ -476,7 +503,6 @@ var mcpHelpTemplate = template.Must(template.New("mcp-help").Funcs(template.Func
   </footer>
   {{.TrackingScript}}
   <script src="{{asset (printf "%s/static/js/app.js" .BaseURL)}}" defer></script>
-  {{.ConsentBanner}}
 </body>
 </html>`))
 
@@ -555,6 +581,10 @@ func (s *Server) handleMCPHelp(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	csrfToken := s.csrfToken(w, r)
 	dataHTML.BaseURL = base
+	dataHTML.RuntimeCSSURL = s.runtimeCSSURL()
+	dataHTML.ToastDuration = s.cfg.Server.Notifications.WebUI.Duration
+	dataHTML.ToastWarningDuration = s.cfg.Server.Notifications.WebUI.WarningDuration
+	dataHTML.ToastPosition = s.cfg.Server.Notifications.WebUI.Position
 	dataHTML.BrandTitle = s.brandTitle()
 	dataHTML.HasAccent = s.cfg.Web.UI.Accent != ""
 	dataHTML.CurrentPath = r.URL.Path

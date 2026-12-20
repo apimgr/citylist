@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,6 +23,19 @@ func AssetStamp() string {
 		commit = commit[:7]
 	}
 	return version + "-" + commit
+}
+
+func (s *Server) generatedCSSURL(name, inputs string) string {
+	hash := sha256.Sum256([]byte(inputs))
+	return strings.TrimSuffix(s.baseURL, "/") + "/static/css/" + name + "?v=" + hex.EncodeToString(hash[:])
+}
+
+func (s *Server) runtimeCSSURL() string {
+	content := runtimeCSSForConfig(s.cfg.Web.UI.Accent, s.cfg.Server.Notifications.WebUI)
+	if content == "" {
+		return ""
+	}
+	return s.generatedCSSURL("runtime.css", content)
 }
 
 func assetURL(value string) string {
@@ -57,11 +72,15 @@ func setRevalidatingCacheHeaders(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-func setHTMLCacheHeaders(w http.ResponseWriter, r *http.Request, status int) {
+func setHTMLCacheHeaders(w http.ResponseWriter, r *http.Request, status int, clearExecutionContexts ...bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", `"`+AssetStamp()+`"`)
 	if cookie, err := r.Cookie("citylist_build"); err == nil && cookie.Value != AssetStamp() && status < 300 && isTopLevelNavigation(r) {
-		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
+		value := `"cache", "storage"`
+		if len(clearExecutionContexts) > 0 && clearExecutionContexts[0] {
+			value += `, "executionContexts"`
+		}
+		w.Header().Set("Clear-Site-Data", value)
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: "citylist_build", Value: AssetStamp(), Path: "/", MaxAge: 31536000,

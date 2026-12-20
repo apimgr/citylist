@@ -31,7 +31,7 @@ func TestScheduledAnnouncementRendersAndCanBeDismissedWithoutJavaScript(t *testi
 		t.Fatal("page did not issue a CSRF cookie")
 	}
 	values := url.Values{"csrf_token": {csrf.Value}, "id": {"maintenance-window"}, "return_to": {"/"}}
-	request := httptest.NewRequest(http.MethodPost, "/announcements/dismiss", strings.NewReader(values.Encode()))
+	request := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader(values.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(csrf)
 	response := httptest.NewRecorder()

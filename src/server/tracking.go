@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/apimgr/citylist/src/common/i18n"
 	"github.com/apimgr/citylist/src/config"
 )
 
@@ -159,7 +160,7 @@ func (s *Server) handleTrackingScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		http.Error(w, i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
 	if !s.trackingAllowed(r) {

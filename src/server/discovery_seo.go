@@ -10,15 +10,21 @@ import (
 )
 
 type sitemapDocument struct {
-	XMLName xml.Name       `xml:"urlset"`
-	XMLNS   string         `xml:"xmlns,attr"`
-	URLs    []sitemapEntry `xml:"url"`
+	XMLName    xml.Name       `xml:"urlset"`
+	XMLNS      string         `xml:"xmlns,attr"`
+	XMLNSImage string         `xml:"xmlns:image,attr,omitempty"`
+	URLs       []sitemapEntry `xml:"url"`
 }
 
 type sitemapEntry struct {
-	Location   string `xml:"loc"`
-	ChangeFreq string `xml:"changefreq"`
-	Priority   string `xml:"priority"`
+	Location   string         `xml:"loc"`
+	ChangeFreq string         `xml:"changefreq"`
+	Priority   string         `xml:"priority"`
+	Images     []sitemapImage `xml:"image:image,omitempty"`
+}
+
+type sitemapImage struct {
+	Location string `xml:"image:loc"`
 }
 
 type atomFeed struct {
@@ -49,13 +55,25 @@ type rssChannel struct {
 
 func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
 	document := sitemapDocument{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
+	if s.cfg.Server.SEO.Sitemap.IncludeImages {
+		if imageURL := s.imageURL("og-image", r); imageURL != "" {
+			document.XMLNSImage = "http://www.google.com/schemas/sitemap-image/1.1"
+		}
+	}
 	for _, page := range serverPageRegistry {
 		if !page.Sitemap || !s.robotsAllowsPath(page.Path) {
 			continue
 		}
-		document.URLs = append(document.URLs, sitemapEntry{
+		entry := sitemapEntry{
 			Location: s.BuildURL(r, page.Path), ChangeFreq: page.ChangeFreq, Priority: page.Priority,
-		})
+		}
+		if document.XMLNSImage != "" {
+			entry.Images = []sitemapImage{{Location: s.imageURL("og-image", r)}}
+		}
+		document.URLs = append(document.URLs, entry)
+		if len(document.URLs) >= s.cfg.Server.SEO.Sitemap.MaxURLs {
+			break
+		}
 	}
 	body, err := xml.Marshal(document)
 	if err != nil {
@@ -70,7 +88,7 @@ func (s *Server) handleAtomFeed(w http.ResponseWriter, r *http.Request) {
 	updated := s.startedAt.UTC().Format(time.RFC3339)
 	document := atomFeed{
 		XMLNS: "http://www.w3.org/2005/Atom", ID: base,
-		Title: s.brandTitle(), Updated: updated,
+		Title: s.feedTitle(), Updated: updated,
 		Links: []atomLink{{Href: base}, {Rel: "self", Href: s.BuildURL(r, "/feed.xml")}},
 	}
 	body, err := xml.Marshal(document)
@@ -85,7 +103,7 @@ func (s *Server) handleRSSFeed(w http.ResponseWriter, r *http.Request) {
 	document := rssDocument{
 		Version: "2.0",
 		Channel: rssChannel{
-			Title: s.brandTitle(), Link: s.BuildURL(r, "/"),
+			Title: s.feedTitle(), Link: s.BuildURL(r, "/"),
 			Desc: s.cfg.Server.Branding.Description,
 		},
 	}
@@ -95,6 +113,13 @@ func (s *Server) handleRSSFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.respondDiscoveryXML(w, r, append([]byte(xml.Header), body...), "application/rss+xml; charset=utf-8")
+}
+
+func (s *Server) feedTitle() string {
+	if title := strings.TrimSpace(s.cfg.Server.SEO.Feed.Title); title != "" {
+		return title
+	}
+	return s.brandTitle()
 }
 
 func (s *Server) respondDiscoveryXML(w http.ResponseWriter, r *http.Request, body []byte, contentType string) {

@@ -496,11 +496,11 @@ func TestPrivacyContactRecipientFallback(t *testing.T) {
 	t.Cleanup(func() { contactMailSender = previousSender })
 
 	for _, test := range []struct {
-		name       string
-		dpo        string
-		general    string
-		admin      string
-		want       string
+		name    string
+		dpo     string
+		general string
+		admin   string
+		want    string
 	}{
 		{name: "DPO recipient", dpo: "dpo@example.com", general: "general@example.com", admin: "admin@example.com", want: "dpo@example.com"},
 		{name: "general fallback", general: "general@example.com", admin: "admin@example.com", want: "general@example.com"},

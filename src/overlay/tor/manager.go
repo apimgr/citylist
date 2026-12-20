@@ -282,12 +282,10 @@ func (m *Manager) run() {
 
 func (m *Manager) resetRuntime() {
 	m.mu.Lock()
-	listener, cmd, ctrl, done := m.listener, m.process, m.control, m.processDone
+	cmd, ctrl, done := m.process, m.control, m.processDone
 	cancelControl := m.controlCancel
-	m.listener, m.process, m.processDone, m.control, m.controlCancel = nil, nil, nil, nil, nil
+	m.process, m.processDone, m.control, m.controlCancel = nil, nil, nil, nil
 	m.dialer = nil
-	m.backendPort = 0
-	m.snapshot.BackendPort = 0
 	m.snapshot.Running = false
 	m.snapshot.Status = statusStarting
 	m.snapshot.Hostname = ""
@@ -298,27 +296,6 @@ func (m *Manager) resetRuntime() {
 		cancelControl()
 	}
 	_ = stopProcess(cmd, ctrl, done)
-	if listener != nil {
-		_ = listener.Close()
-	}
-	if m.ctx.Err() != nil {
-		return
-	}
-	backend, port, err := bindBackend()
-	if err != nil {
-		m.setStatus(statusUnavailable, false, "", 0, false, "backend listener unavailable")
-		return
-	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		_ = backend.Close()
-		return
-	}
-	m.listener = &proxyproto.Listener{Listener: backend, ReadHeaderTimeout: 5 * time.Second}
-	m.backendPort = port
-	m.snapshot.BackendPort = port
-	m.mu.Unlock()
 }
 
 func (m *Manager) start() error {

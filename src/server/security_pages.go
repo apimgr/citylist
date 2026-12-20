@@ -280,7 +280,7 @@ func (s *Server) handleProjectPGPKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This resource accepts GET and HEAD requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	key, err := s.projectPGPPublic(r.Context())
@@ -342,6 +342,6 @@ func securityReadMethod(s *Server, w http.ResponseWriter, r *http.Request) bool 
 		return true
 	}
 	w.Header().Set("Allow", "GET, HEAD")
-	s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This page accepts GET and HEAD requests")
+	s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 	return false
 }

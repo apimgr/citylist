@@ -20,6 +20,7 @@ import (
 )
 
 var operatorLinkPattern = regexp.MustCompile(`(?i)(?:href\s*=\s*['"]?|\]\()([^'"\s)>]+)`)
+var operatorHeadingPattern = regexp.MustCompile(`(?i)(</?)h([1-6])(\b[^>]*)>`)
 
 // operatorHTML returns a localized, bounded, sanitized operator page fragment.
 func (s *Server) operatorHTML(r *http.Request, name string) template.HTML {
@@ -58,7 +59,23 @@ func (s *Server) operatorHTML(r *http.Request, name string) template.HTML {
 		log.Printf("warning: ignoring server.branding.content.%s with unknown format %q", name, content.Format)
 		return ""
 	}
+	rendered = nestOperatorHeadings(rendered)
 	return template.HTML(sanitizeOperatorPageFragment(rendered))
+}
+
+// nestOperatorHeadings keeps operator-provided headings beneath the shared card heading.
+func nestOperatorHeadings(fragment string) string {
+	return operatorHeadingPattern.ReplaceAllStringFunc(fragment, func(tag string) string {
+		parts := operatorHeadingPattern.FindStringSubmatch(tag)
+		if len(parts) != 4 {
+			return tag
+		}
+		level := int(parts[2][0]-'0') + 2
+		if level > 6 {
+			level = 6
+		}
+		return strings.ToLower(parts[1]) + "h" + string(rune('0'+level)) + parts[3] + ">"
+	})
 }
 
 func (s *Server) operatorPageSource(r *http.Request, name string) (config.BrandingPageContent, string) {
@@ -180,7 +197,7 @@ func (s *Server) expandOperatorPageVariables(r *http.Request, body string) strin
 	now := time.Now()
 	buildDate := s.buildDate
 	if parsed, err := time.Parse(time.RFC3339, buildDate); err == nil {
-		buildDate = parsed.Format("January 02, 2006 at 15:04:05 MST")
+		buildDate = i18n.FormatTime(r, parsed, i18n.LangFromRequest(r))
 	}
 	onionAddress, i2pAddress := "", ""
 	if s.torManager != nil {

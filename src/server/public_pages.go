@@ -22,6 +22,8 @@ type publicPageData struct {
 	Version           string
 	Body              []string
 	BaseURL           string
+	RuntimeCSSURL     string
+	ToastPosition     string
 	Theme             string
 	Lang              string
 	Dir               string
@@ -47,6 +49,7 @@ type publicPageData struct {
 	TermsPage         bool
 	PrivacySections   []privacyPageSection
 	BuildDate         string
+	BuildDateISO      string
 	AttributionHTML   template.HTML
 	OperatorHTML      template.HTML
 	AboutFeatures     []string
@@ -494,13 +497,15 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 			output.WriteString("\n")
 		}
 		if titleKey == "pages.about.title" {
+			buildDate, _ := localizedTimestamp(r, s.buildDate, lang)
 			output.WriteString(i18n.Translate(lang, "pages.about.features_title") + "\n")
 			for _, key := range []string{"pages.about.feature_search", "pages.about.feature_lookup", "pages.about.feature_browser", "pages.about.feature_apis", "pages.about.feature_cli", "pages.about.feature_tokens"} {
 				output.WriteString("- " + i18n.Translate(lang, key) + "\n")
 			}
-			output.WriteString("\n" + i18n.Translate(lang, "pages.about.version_title") + ": " + s.version + " (" + s.buildDate + ")\n")
+			output.WriteString("\n" + i18n.Translate(lang, "pages.about.version_title") + ": " + s.version + " (" + buildDate + ")\n")
 			output.WriteString("\n" + i18n.Translate(lang, "pages.about.links_title") + "\n- https://github.com/apimgr/citylist\n- https://apimgr-citylist.readthedocs.io\n")
 			output.WriteString("\n<a href=\"https://db-ip.com/\">IP Geolocation by DB-IP</a>\n")
+			output.WriteString("\nGeoNames city and postal-code data: https://www.geonames.org/export/ (CC BY 4.0)\n")
 			if _, source := s.operatorPageSource(r, "about"); strings.TrimSpace(source) != "" {
 				output.WriteString("\n" + source + "\n")
 			}
@@ -544,10 +549,11 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 		}
 	}
 	csrfToken := s.csrfToken(w, r)
+	buildDate, buildDateISO := localizedTimestamp(r, s.buildDate, lang)
 	var rendered strings.Builder
 	if err := publicPageTemplate.Execute(&rendered, publicPageData{
-		Title: title, BrandTitle: s.brandTitle(), TitleKey: titleKey, Lead: lead, Version: s.version, BuildDate: s.buildDate, Body: body,
-		SectionTitles: sectionTitles, BaseURL: baseURL, Theme: themePreference(r),
+		Title: title, BrandTitle: s.brandTitle(), TitleKey: titleKey, Lead: lead, Version: s.version, BuildDate: buildDate, BuildDateISO: buildDateISO, Body: body,
+		SectionTitles: sectionTitles, BaseURL: baseURL, RuntimeCSSURL: s.runtimeCSSURL(), ToastPosition: s.cfg.Server.Notifications.WebUI.Position, Theme: themePreference(r),
 		NextTheme: nextTheme(themePreference(r)), Lang: lang, Dir: i18n.Direction(lang),
 		ReturnTo: r.URL.RequestURI(), CSRFToken: csrfToken,
 		ConsentBanner: s.renderCookieConsentBanner(r, csrfToken, r.URL.RequestURI()),
@@ -612,6 +618,13 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 	if err != nil {
 		s.renderError(w, r, http.StatusInternalServerError, "")
 		return
+	}
+	if s.publicOfflineCacheEligible(r, "public-page.tmpl", nil) {
+		w.Header().Set("X-Offline-Cache", "public")
+		variant, _ := json.Marshal(map[string]string{
+			"theme": themePreference(r), "lang": i18n.LangFromRequest(r), "consent": requestCookieValue(r, "cookie_consent"),
+		})
+		w.Header().Set("X-Offline-Variant", base64.RawURLEncoding.EncodeToString(variant))
 	}
 	writeHTMLResponse(w, r, http.StatusOK, []byte(shared))
 }
@@ -811,18 +824,23 @@ type preferencesSyncView struct {
 }
 
 type linkedTokenPageItem struct {
-	ID         string
-	Name       string
-	Masked     string
-	Status     string
-	CreatedAt  string
-	LastUsedAt string
-	ExpiresAt  string
-	Revealed   string
+	ID             string
+	Name           string
+	Scope          string
+	Masked         string
+	Status         string
+	CreatedAt      string
+	CreatedAtText  string
+	LastUsedAt     string
+	LastUsedAtText string
+	ExpiresAt      string
+	ExpiresAtText  string
+	Revealed       string
 }
 
 type tokensPageView struct {
 	HasOwner        bool
+	OperatorPrimary bool
 	PrimaryMasked   string
 	PrimaryLast4    string
 	PrimaryStatus   string
@@ -916,8 +934,12 @@ func (s *Server) renderPreferencesSyncPage(w http.ResponseWriter, r *http.Reques
 func (s *Server) buildPreferencesSyncView(r *http.Request) preferencesSyncView {
 	values := s.preferenceQuery(r)
 	query := values.Encode()
+	exportURL := s.BuildURL(r, "/server/preferences/sync/import")
+	if exportURL != "" {
+		exportURL += "?" + query
+	}
 	return preferencesSyncView{
-		ExportURL:  s.BuildURL(r, "/server/preferences/sync/import") + "?" + query,
+		ExportURL:  exportURL,
 		ExportCode: base64.RawURLEncoding.EncodeToString([]byte(query)),
 	}
 }

@@ -58,7 +58,7 @@ func (s *Server) activeAnnouncements(r *http.Request, csrfToken, returnTo string
 			DismissLabel string
 		}{
 			announcementView: announcementView{ID: item.ID, Type: kind, Title: item.Title, Message: item.Message, Dismissible: item.Dismissible},
-			Action:           strings.TrimSuffix(s.baseURL, "/") + "/announcements/dismiss", CSRFToken: csrfToken,
+			Action:           strings.TrimSuffix(s.baseURL, "/") + "/server/announcements/dismiss", CSRFToken: csrfToken,
 			ReturnTo: returnTo, DismissLabel: i18n.Translate(i18n.LangFromRequest(r), "announcements.dismiss"),
 		}
 		if err := announcementTemplate.Execute(&rendered, view); err == nil {
@@ -101,7 +101,7 @@ func dismissedAnnouncementIDs(r *http.Request) map[string]bool {
 func (s *Server) handleAnnouncementDismiss(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.FormValue("id"))
 	if !announcementIDPattern.MatchString(id) {
-		s.respondError(w, http.StatusBadRequest, "INVALID_ANNOUNCEMENT", "Announcement id is invalid")
+		s.respondError(w, http.StatusBadRequest, "INVALID_ANNOUNCEMENT", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
 	valid := false
@@ -112,7 +112,7 @@ func (s *Server) handleAnnouncementDismiss(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if !s.cfg.Web.Announcements.Enabled || !valid {
-		s.respondError(w, http.StatusNotFound, "ANNOUNCEMENT_NOT_FOUND", "Announcement cannot be dismissed")
+		s.respondError(w, http.StatusNotFound, "ANNOUNCEMENT_NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
 		return
 	}
 	dismissed := dismissedAnnouncementIDs(r)

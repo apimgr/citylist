@@ -166,10 +166,12 @@ func (s *Server) BuildURL(r *http.Request, requestPath string) string {
 	proto := "http"
 	trusted := false
 	protoResolved := false
-	if peer, ok := normalizeAddress(originalPeer(r)); ok {
-		trusted = trustedAddress(peer, s.trustedProxySnapshot())
+	if r != nil {
+		if peer, ok := normalizeAddress(originalPeer(r)); ok {
+			trusted = trustedAddress(peer, s.trustedProxySnapshot())
+		}
 	}
-	if trusted {
+	if trusted && r != nil {
 		for _, header := range []string{"X-Forwarded-Proto", "X-Forwarded-Ssl", "X-Url-Scheme"} {
 			value := firstHeaderValue(r.Header.Values(header))
 			if strings.EqualFold(header, "X-Forwarded-Ssl") {
@@ -187,7 +189,7 @@ func (s *Server) BuildURL(r *http.Request, requestPath string) string {
 			}
 		}
 	}
-	if r.TLS != nil && !protoResolved {
+	if r != nil && r.TLS != nil && !protoResolved {
 		proto = "https"
 	}
 
@@ -198,7 +200,7 @@ func (s *Server) BuildURL(r *http.Request, requestPath string) string {
 	if overlayHost != "" {
 		host = overlayHost
 		forwardedHost = true
-	} else if trusted {
+	} else if trusted && r != nil {
 		for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
 			if candidate := firstHeaderValue(r.Header.Values(header)); candidate != "" {
 				if validHostPort(candidate) {
@@ -209,14 +211,11 @@ func (s *Server) BuildURL(r *http.Request, requestPath string) string {
 			}
 		}
 	}
-	if host == "" && validHostPort(r.Host) && (len(domains) == 0 || allowedDomain(hostnameOnly(r.Host), domains)) {
+	if host == "" && r != nil && validHostPort(r.Host) && (len(domains) == 0 || allowedDomain(hostnameOnly(r.Host), domains)) {
 		host = r.Host
 	}
 	if host == "" && len(domains) > 0 {
 		host = domains[0]
-	}
-	if host == "" {
-		host = s.cfg.Server.FQDN
 	}
 	if host == "" {
 		host, _ = os.Hostname()
@@ -225,10 +224,16 @@ func (s *Server) BuildURL(r *http.Request, requestPath string) string {
 		host = os.Getenv("HOSTNAME")
 	}
 	if host == "" {
-		host = "localhost"
+		host = firstPublicInterfaceAddress(true)
+	}
+	if host == "" {
+		host = firstPublicInterfaceAddress(false)
+	}
+	if host == "" {
+		return ""
 	}
 
-	if trusted {
+	if trusted && r != nil {
 		if port := firstHeaderValue(r.Header.Values("X-Forwarded-Port")); validPort(port) {
 			host = net.JoinHostPort(hostnameOnly(host), port)
 		}
@@ -261,6 +266,39 @@ func (s *Server) BuildURL(r *http.Request, requestPath string) string {
 		pathValue = strings.TrimSuffix(s.baseURL, "/") + pathValue
 	}
 	return (&url.URL{Scheme: proto, Host: host, Path: pathValue}).String()
+}
+
+func firstPublicInterfaceAddress(ipv6 bool) string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			var ip netip.Addr
+			switch value := address.(type) {
+			case *net.IPNet:
+				ip, _ = netip.AddrFromSlice(value.IP)
+			case *net.IPAddr:
+				ip, _ = netip.AddrFromSlice(value.IP)
+			}
+			if !ip.IsValid() {
+				continue
+			}
+			ip = ip.Unmap()
+			if ip.Is6() == ipv6 && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				return ip.String()
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Server) overlayRequestHost(r *http.Request) string {

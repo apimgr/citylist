@@ -4,8 +4,8 @@ set -eo pipefail
 
 # Check if incus is available
 if ! command -v incus &>/dev/null; then
-    echo "ERROR: incus not found. Install incus or use tests/docker.sh"
-    exit 1
+  echo "ERROR: incus not found. Install incus or use tests/docker.sh"
+  exit 1
 fi
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,9 +16,12 @@ cd "$PROJECT_ROOT"
 # systemd runs in a Debian container, openrc in an Alpine container; each gets the full test run
 MODE="${1:-all}"
 case "$MODE" in
-    systemd|openrc) MODES="$MODE" ;;
-    all) MODES="systemd openrc" ;;
-    *) echo "Usage: $0 [systemd|openrc|all]"; exit 2 ;;
+  systemd | openrc) MODES="$MODE" ;;
+  all) MODES="systemd openrc" ;;
+  *)
+    echo "Usage: $0 [systemd|openrc|all]"
+    exit 2
+    ;;
 esac
 
 # Detect project info from the remote, with the checkout path as fallback.
@@ -48,37 +51,38 @@ INCUS_INSTALL_TIMEOUT="${INCUS_INSTALL_TIMEOUT:-900}"
 INCUS_RUN_TIMEOUT="${INCUS_RUN_TIMEOUT:-3600}"
 
 cleanup() {
-    local status=$?
-    trap - EXIT INT TERM
-    local c
-    for c in "${CONTAINERS[@]}"; do incus delete "$c" --force 2>/dev/null || true; done
-    if [[ -n "$BUILD_DIR" ]]; then rm -rf -- "$BUILD_DIR"; fi
-    exit "$status"
+  local status=$?
+  trap - EXIT INT TERM
+  local c
+  for c in "${CONTAINERS[@]}"; do incus delete "$c" --force 2>/dev/null || true; done
+  if [[ -n "$BUILD_DIR" ]]; then rm -rf -- "$BUILD_DIR"; fi
+  exit "$status"
 }
 trap cleanup EXIT INT TERM
 
 iexec() {
-    local seconds="$1" container="$2"
-    shift 2
-    timeout "$seconds" incus exec "$container" -- "$@"
+  local seconds="$1" container="$2"
+  shift 2
+  timeout "$seconds" incus exec "$container" -- "$@"
 }
 
 if [[ -z "$BIN_DIR" ]]; then
-    TEMP_ROOT="${TMPDIR:-/tmp}/${PROJECT_ORG}"
-    mkdir -p "$TEMP_ROOT"
-    BUILD_DIR=$(mktemp -d "$TEMP_ROOT/${INTERNAL_NAME}-XXXXXX")
-    BIN_DIR="$BUILD_DIR"
-    echo "Building server and client into project-scoped temp storage..."
-    make build BINDIR="$BIN_DIR"
+  TEMP_ROOT="${TMPDIR:-/tmp}/${PROJECT_ORG}"
+  mkdir -p "$TEMP_ROOT"
+  BUILD_DIR=$(mktemp -d "$TEMP_ROOT/${INTERNAL_NAME}-XXXXXX")
+  BIN_DIR="$BUILD_DIR"
+  echo "Building server and client into project-scoped temp storage..."
+  make build BINDIR="$BIN_DIR"
 fi
 for required_binary in "$BIN_DIR/$PROJECT_NAME" "$BIN_DIR/$PROJECT_NAME-cli"; do
-    if [[ ! -x "$required_binary" ]]; then
-        echo "ERROR: required test binary is missing or not executable: $required_binary" >&2
-        exit 1
-    fi
+  if [[ ! -x "$required_binary" ]]; then
+    echo "ERROR: required test binary is missing or not executable: $required_binary" >&2
+    exit 1
+  fi
 done
 
-REMOTE_LIB=$(cat <<'REMOTE_LIB_EOF'
+REMOTE_LIB=$(
+  cat <<'REMOTE_LIB_EOF'
 INTERNAL_NAME="${INTERNAL_NAME:-$PROJECT_NAME}"
 INTERNAL_ORG="${INTERNAL_ORG:-$PROJECT_ORG}"
 FAILURES=0
@@ -113,7 +117,8 @@ svc_stopped() { ! svc_active; }
 REMOTE_LIB_EOF
 )
 
-REMOTE_MAIN=$(cat <<'REMOTE_MAIN_EOF'
+REMOTE_MAIN=$(
+  cat <<'REMOTE_MAIN_EOF'
 echo "=== [$INIT_MODE] Init system identity ==="
 if [ "$INIT_MODE" = "systemd" ]; then
     check "PID 1 is systemd" test "$(cat /proc/1/comm)" = "systemd"
@@ -552,7 +557,8 @@ echo "=== [$INIT_MODE] Main tests passed ==="
 REMOTE_MAIN_EOF
 )
 
-REMOTE_AFTER=$(cat <<'REMOTE_AFTER_EOF'
+REMOTE_AFTER=$(
+  cat <<'REMOTE_AFTER_EOF'
 echo "=== [$INIT_MODE] Boot persistence (container was restarted) ==="
 check "service still enabled after reboot" svc_enabled
 check "service came back after reboot" wait_for 120 svc_active
@@ -584,77 +590,86 @@ REMOTE_AFTER_EOF
 
 # Run a script inside the container with the init mode and project names
 remote() {
-    local container="$1" init="$2" script="$3"
-    printf '%s\n' "$script" | iexec "$INCUS_RUN_TIMEOUT" "$container" env INIT_MODE="$init" PROJECT_NAME="$PROJECT_NAME" PROJECT_ORG="$PROJECT_ORG" \
-        INTERNAL_NAME="$INTERNAL_NAME" INTERNAL_ORG="$INTERNAL_ORG" REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}" \
-        TOR_WAIT="${TOR_WAIT:-300}" I2P_WAIT="${I2P_WAIT:-600}" bash -s
+  local container="$1" init="$2" script="$3"
+  printf '%s\n' "$script" | iexec "$INCUS_RUN_TIMEOUT" "$container" env INIT_MODE="$init" PROJECT_NAME="$PROJECT_NAME" PROJECT_ORG="$PROJECT_ORG" \
+    INTERNAL_NAME="$INTERNAL_NAME" INTERNAL_ORG="$INTERNAL_ORG" REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}" \
+    TOR_WAIT="${TOR_WAIT:-300}" I2P_WAIT="${I2P_WAIT:-600}" bash -s
 }
 
 # Wait until the container accepts commands, its init system finished booting and the network is up
 wait_boot() {
-    local container="$1" init="$2" i state
-    for i in $(seq 1 60); do iexec "$INCUS_OP_TIMEOUT" "$container" true 2>/dev/null && break; sleep 1; done
-    if [ "$init" = "systemd" ]; then
-        # "degraded" is normal in a container; only "starting" means boot is unfinished
-        for i in $(seq 1 90); do
-            state=$(iexec "$INCUS_OP_TIMEOUT" "$container" systemctl is-system-running 2>/dev/null || true)
-            [ -n "$state" ] && [ "$state" != "starting" ] && break
-            sleep 1
-        done
-    else
-        for i in $(seq 1 60); do iexec "$INCUS_OP_TIMEOUT" "$container" test -d /run/openrc 2>/dev/null && break; sleep 1; done
-    fi
-    for ((i = 0; i < 60; i++)); do iexec "$INCUS_OP_TIMEOUT" "$container" sh -c 'ip route | grep -q "^default"' 2>/dev/null && break; sleep 1; done
+  local container="$1" init="$2" i state
+  for i in $(seq 1 60); do
+    iexec "$INCUS_OP_TIMEOUT" "$container" true 2>/dev/null && break
+    sleep 1
+  done
+  if [ "$init" = "systemd" ]; then
+    # "degraded" is normal in a container; only "starting" means boot is unfinished
+    for i in $(seq 1 90); do
+      state=$(iexec "$INCUS_OP_TIMEOUT" "$container" systemctl is-system-running 2>/dev/null || true)
+      [ -n "$state" ] && [ "$state" != "starting" ] && break
+      sleep 1
+    done
+  else
+    for i in $(seq 1 60); do
+      iexec "$INCUS_OP_TIMEOUT" "$container" test -d /run/openrc 2>/dev/null && break
+      sleep 1
+    done
+  fi
+  for ((i = 0; i < 60; i++)); do
+    iexec "$INCUS_OP_TIMEOUT" "$container" sh -c 'ip route | grep -q "^default"' 2>/dev/null && break
+    sleep 1
+  done
 }
 
 run_mode() {
-    local init="$1" image container
-    if [ "$init" = "systemd" ]; then image="$INCUS_IMAGE_SYSTEMD"; else image="$INCUS_IMAGE_OPENRC"; fi
-    container="$CONTAINER_PREFIX"
-    if [ "$init" = "openrc" ]; then container="${CONTAINER_PREFIX}-openrc"; fi
-    CONTAINERS+=("$container")
+  local init="$1" image container
+  if [ "$init" = "systemd" ]; then image="$INCUS_IMAGE_SYSTEMD"; else image="$INCUS_IMAGE_OPENRC"; fi
+  container="$CONTAINER_PREFIX"
+  if [ "$init" = "openrc" ]; then container="${CONTAINER_PREFIX}-openrc"; fi
+  CONTAINERS+=("$container")
 
-    echo "=== [$init] Launching Incus container ($image) ==="
-    if timeout "$INCUS_OP_TIMEOUT" incus info "$container" >/dev/null 2>&1; then
-        echo "ERROR: generated Incus test name already exists: $container" >&2
-        return 1
-    fi
-    incus launch "$image" "$container" -c limits.cpu="$INCUS_CPUS" -c limits.cpu.priority="$INCUS_CPU_PRIORITY" -c limits.memory="$INCUS_MEM"
-    wait_boot "$container" "$init"
+  echo "=== [$init] Launching Incus container ($image) ==="
+  if timeout "$INCUS_OP_TIMEOUT" incus info "$container" >/dev/null 2>&1; then
+    echo "ERROR: generated Incus test name already exists: $container" >&2
+    return 1
+  fi
+  incus launch "$image" "$container" -c limits.cpu="$INCUS_CPUS" -c limits.cpu.priority="$INCUS_CPU_PRIORITY" -c limits.memory="$INCUS_MEM"
+  wait_boot "$container" "$init"
 
-    echo "=== [$init] Installing test tools, tor and i2pd ==="
-    if [ "$init" = "systemd" ]; then
-        iexec "$INCUS_INSTALL_TIMEOUT" "$container" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq file tor i2pd' >/dev/null
-        # The distro tor/i2pd services are NOT what is tested: the server runs its own dedicated, isolated instances (PART 31)
-        iexec "$INCUS_OP_TIMEOUT" "$container" systemctl disable --now tor.service tor@default.service i2pd.service 2>/dev/null || true
-    else
-        iexec "$INCUS_INSTALL_TIMEOUT" "$container" sh -c 'apk add --no-cache bash curl jq file tor i2pd tzdata ca-certificates' >/dev/null
-        iexec "$INCUS_OP_TIMEOUT" "$container" sh -c 'rc-service tor stop; rc-service i2pd stop; rc-update del tor; rc-update del i2pd' 2>/dev/null || true
-    fi
+  echo "=== [$init] Installing test tools, tor and i2pd ==="
+  if [ "$init" = "systemd" ]; then
+    iexec "$INCUS_INSTALL_TIMEOUT" "$container" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq file tor i2pd' >/dev/null
+    # The distro tor/i2pd services are NOT what is tested: the server runs its own dedicated, isolated instances (PART 31)
+    iexec "$INCUS_OP_TIMEOUT" "$container" systemctl disable --now tor.service tor@default.service i2pd.service 2>/dev/null || true
+  else
+    iexec "$INCUS_INSTALL_TIMEOUT" "$container" sh -c 'apk add --no-cache bash curl jq file tor i2pd tzdata ca-certificates' >/dev/null
+    iexec "$INCUS_OP_TIMEOUT" "$container" sh -c 'rc-service tor stop; rc-service i2pd stop; rc-update del tor; rc-update del i2pd' 2>/dev/null || true
+  fi
 
-    echo "=== [$init] Copying binaries to container ==="
-    incus file push "${BIN_DIR}/${PROJECT_NAME}" "$container/usr/local/bin/"
-    iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}"
-    if [ -f "${BIN_DIR}/${PROJECT_NAME}-cli" ]; then
-        incus file push "${BIN_DIR}/${PROJECT_NAME}-cli" "$container/usr/local/bin/"
-        iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}-cli"
-    fi
+  echo "=== [$init] Copying binaries to container ==="
+  incus file push "${BIN_DIR}/${PROJECT_NAME}" "$container/usr/local/bin/"
+  iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}"
+  if [ -f "${BIN_DIR}/${PROJECT_NAME}-cli" ]; then
+    incus file push "${BIN_DIR}/${PROJECT_NAME}-cli" "$container/usr/local/bin/"
+    iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}-cli"
+  fi
 
-    echo "=== [$init] Running tests in Incus ==="
-    remote "$container" "$init" "${REMOTE_LIB}"$'\n'"${REMOTE_MAIN}"
+  echo "=== [$init] Running tests in Incus ==="
+  remote "$container" "$init" "${REMOTE_LIB}"$'\n'"${REMOTE_MAIN}"
 
-    echo "=== [$init] Restarting the container (boot persistence) ==="
-    incus restart "$container"
-    wait_boot "$container" "$init"
-    remote "$container" "$init" "${REMOTE_LIB}"$'\n'"${REMOTE_AFTER}"
+  echo "=== [$init] Restarting the container (boot persistence) ==="
+  incus restart "$container"
+  wait_boot "$container" "$init"
+  remote "$container" "$init" "${REMOTE_LIB}"$'\n'"${REMOTE_AFTER}"
 }
 
 # One container per init system, run one after the other (never in parallel)
 run_mode_list() {
-    local init
-    for init in $MODES; do
-        run_mode "$init"
-    done
+  local init
+  for init in $MODES; do
+    run_mode "$init"
+  done
 }
 run_mode_list
 

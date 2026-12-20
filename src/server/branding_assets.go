@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/citylist/src/common/i18n"
 	"github.com/apimgr/citylist/src/common/urlutil"
 	"github.com/go-chi/chi/v5"
 )
@@ -76,7 +77,7 @@ func (s *Server) serveBrandingImage(w http.ResponseWriter, r *http.Request, name
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		http.Error(w, i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
 	image, err := s.resolveBrandingImage(name)
@@ -258,8 +259,8 @@ func (s *Server) cachedBrandingImage(name, source string) (brandingImage, error)
 	return cached, nil
 }
 
-// RefreshBrandingImages fetches configured remote images from the background
-// scheduler, never from a visitor's page request.
+// RefreshBrandingImages fetches configured remote images outside a visitor's
+// page request and preserves the last valid cache when a fetch fails.
 func (s *Server) RefreshBrandingImages(ctx context.Context) error {
 	var failures []error
 	for _, name := range []string{"logo", "favicon", "og-image"} {
@@ -298,6 +299,28 @@ func (s *Server) RefreshBrandingImages(ctx context.Context) error {
 		s.brandingImageMu.Unlock()
 	}
 	return errors.Join(failures...)
+}
+
+// StartBrandingImageRefresh performs an initial fetch and then refreshes remote
+// branding images every 24 hours without adding a configurable scheduler task.
+func (s *Server) StartBrandingImageRefresh(ctx context.Context) {
+	go func() {
+		for {
+			refreshContext, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			if err := s.RefreshBrandingImages(refreshContext); err != nil && ctx.Err() == nil {
+				slog.Warn("branding.image_refresh_failed", "error", err)
+			}
+			cancel()
+
+			timer := time.NewTimer(brandingCacheLifetime)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
 }
 
 func (s *Server) brandingImageCachePath(name, source string) string {

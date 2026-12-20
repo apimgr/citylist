@@ -86,7 +86,7 @@ func TestBrandingImageFaviconResize(t *testing.T) {
 	}
 }
 
-func TestRefreshBrandingImagesUsesCachedValueUntilRefreshIsDue(t *testing.T) {
+func TestRefreshBrandingImagesKeepsPreviousCacheOnFailure(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Logo = "https://127.0.0.1/logo.png"
 	s := testServerWithConfig(t, cfg)

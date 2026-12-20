@@ -7,6 +7,14 @@
     "version": "1.0.0"
   },
   "messages": {
+    "format": {
+      "date": "02/01/2006",
+      "time": "15:04",
+      "datetime": "02/01/2006 15:04",
+      "am": "AM",
+      "pm": "PM",
+      "digits": "0123456789"
+    },
     "common": {
       "select_language": "Choisir la langue",
       "search": "Rechercher",
@@ -394,6 +402,7 @@
       "mcp_description": "Connectez un assistant IA aux outils Citylist en lecture seule."
     },
     "pages": {
+      "operator_content_title": "Informations complémentaires",
       "about": {
         "title": "À propos",
         "lead": "Données publiques de référence sur les villes et les codes postaux des États-Unis.",
@@ -468,7 +477,7 @@
         "trouble_zip_title": "503 Jeu de données ZIP indisponible",
         "trouble_zip": "Le jeu de données ZIP intégré n’a pas pu être chargé. Réessayez plus tard ; les recherches de villes peuvent rester disponibles.",
         "custom_content_title": "Informations complémentaires",
-        "default_content": "### Détails des recherches Citylist\n\nLes recherches de villes acceptent de 2 à 100 caractères et un code pays facultatif de deux lettres. Les recherches de villes proches acceptent une latitude de -90 à 90, une longitude de -180 à 180, un rayon maximal de 20 000 km et une limite de 1 à 100 résultats. Les recherches ZIP utilisent des codes américains à cinq chiffres. Les villes et codes ZIP sont des données de référence intégrées ; tous les points de terminaison de recherche sont en lecture seule."
+        "default_content": "# Détails des recherches Citylist\n\nLes recherches de villes acceptent de 2 à 100 caractères et un code pays facultatif de deux lettres. Les recherches de villes proches acceptent une latitude de -90 à 90, une longitude de -180 à 180, un rayon maximal de 20 000 km et une limite de 1 à 100 résultats. Les recherches ZIP utilisent des codes américains à cinq chiffres. Les villes et codes ZIP sont des données de référence intégrées ; tous les points de terminaison de recherche sont en lecture seule."
       },
       "contact": {
         "title": "Contact et signalements",
@@ -500,6 +509,7 @@
         "security_txt_link": "security.txt lisible par machine",
         "thanks_title": "Remerciements aux chercheurs",
         "thanks_lead": "Nous remercions les chercheurs qui ont accepté d’être cités pour leur contribution à la sécurité de Citylist.",
+        "thanks_list_title": "Chercheurs remerciés",
         "other_reports_title": "Autres signalements",
         "other_reports_description": "Pour signaler une violation des conditions, envoyer une notification DMCA ou faire une demande relative à la vie privée, utilisez le formulaire de contact.",
         "other_reports_link": "Ouvrir le formulaire de contact",
@@ -525,6 +535,7 @@
       },
       "privacy": {
         "title": "Confidentialité",
+        "controls_title": "Contrôles de confidentialité",
         "lead": "Comment Citylist traite les préférences du navigateur, les requêtes et les données opérationnelles.",
         "gpc_notice": "Votre navigateur a envoyé le signal Global Privacy Control (GPC). Cette requête est traitée comme un refus de la vente ou du partage des données et de l’analyse comportementale ; les cookies de préférences et d’analyse sont désactivés.",
         "dnt_notice": "Votre navigateur a envoyé le signal Do Not Track (DNT). Les cookies de préférences et d’analyse ainsi que l’analyse comportementale sont désactivés pour cette requête. Ce signal ne modifie pas vos préférences concernant la vente ou le partage des données.",
@@ -917,6 +928,13 @@
           "other": "{count} jours"
         },
         "day_hours": "{days} {hours}"
+      },
+      "degraded_reasons_title": "Motifs de l’état dégradé",
+      "degraded_reasons": {
+        "server_token_invalid": "Le jeton opérateur est invalide",
+        "secrets_unreadable": "Le fichier des secrets est illisible",
+        "config_conflict": "Des valeurs de configuration sont en conflit",
+        "config_migration_failed": "Une valeur de configuration n’a pas pu être migrée"
       }
     },
     "discovery": {
@@ -963,11 +981,11 @@
         "endpoint_prompt": "Le point de terminaison canonique pour cette requête :",
         "aliases_label": "Alias :",
         "authentication_title": "Authentification",
-        "authentication_body": "Chaque requête nécessite un jeton Authorization Bearer. Émettez un jeton principal depuis {issue_endpoint}, puis créez un jeton lié distinct pour chaque client MCP sur {token_page}. Les jetons liés peuvent être révoqués séparément. Ne placez jamais le jeton opérateur dans un client MCP.",
+        "authentication_body": "Chaque requête nécessite un jeton Authorization Bearer. Créez un jeton principal depuis {issue_endpoint} si nécessaire, puis un jeton lié distinct pour chaque client MCP utilisé durablement sur {token_page}. Les jetons liés peuvent être révoqués séparément. L’opérateur peut utiliser server.token pour ses propres outils MCP ; ce jeton donne un accès opérateur complet et ne doit pas être partagé avec des clients tiers.",
         "connect_title": "Connecter un client",
         "connect_intro": "Choisissez une configuration ci-dessous. Utilisez un jeton Bearer lié dans la variable d’environnement MCP_TOKEN.",
         "protocol_headers": "Les requêtes incluent aussi MCP-Protocol-Version: 2026-07-28, Mcp-Method et la version de protocole correspondante dans _meta.",
-        "tools_title": "Outils publics",
+        "tools_title": "Outils disponibles",
         "tool_column": "Outil",
         "description_column": "Description",
         "limits_title": "Comportement et limites",
@@ -976,7 +994,7 @@
         "status_column": "État",
         "cause_fix_column": "Cause et solution",
         "http_400": "Vérifiez le corps JSON-RPC, la version de protocole et la correspondance des en-têtes method/name.",
-        "http_401": "Envoyez un jeton Bearer valide de propriétaire ou d’opérateur. Les cookies sont ignorés.",
+        "http_401": "Envoyez un jeton Bearer valide de propriétaire, lié ou opérateur. Les cookies sont ignorés.",
         "http_403": "Utilisez l’origine du serveur ou une origine explicitement autorisée.",
         "http_405": "Utilisez POST. GET et DELETE ne sont pas pris en charge.",
         "project_title": "Données Citylist",
@@ -1019,6 +1037,8 @@
       }
     },
     "swagger": {
+      "expand_operation": "Développer l’opération",
+      "collapse_operation": "Réduire l’opération",
       "title": "API Citylist",
       "description": "Données de référence publiques en lecture seule sur les villes et les codes ZIP des États-Unis.",
       "success": "Réponse réussie",
@@ -1047,7 +1067,9 @@
         "query": "Texte à rechercher.",
         "latitude": "Latitude en degrés décimaux.",
         "longitude": "Longitude en degrés décimaux.",
-        "radius": "Rayon de recherche en kilomètres."
+        "radius": "Rayon de recherche en kilomètres.",
+        "filename": "Nom du fichier binaire de la version.",
+        "name": "Catégorie du rapport du navigateur : csp, nel ou default."
       },
       "endpoints": {
         "api_info": "Obtenir les informations de l’API.",
@@ -1070,7 +1092,9 @@
         "random": "Obtenir une ville au hasard.",
         "random_text": "Obtenir une ville au hasard en texte.",
         "graphql": "Exécuter une requête GraphQL en lecture seule.",
-        "generic": "Utiliser ce point d’accès public de l’API."
+        "generic": "Utiliser ce point d’accès public de l’API.",
+        "cli_binary_download": "Télécharger un binaire de publication de l’interface en ligne de commande.",
+        "server_reports": "Envoyer un rapport de sécurité ou réseau du navigateur."
       }
     },
     "server_cli": {
@@ -1317,7 +1341,8 @@
       "common_yes": "oui",
       "common_no": "non",
       "error_scheduler_command": "Échec de la commande du planificateur : {error}",
-      "error_migrate_owner_token_suffix": "Échec de la migration des métadonnées des jetons propriétaire : {error}"
+      "error_migrate_owner_token_suffix": "Échec de la migration des métadonnées des jetons propriétaire : {error}",
+      "restore_key_material_kept": "Avertissement : les clés distantes actuelles ont été conservées ; les rapports chiffrés avec la clé archivée peuvent rester illisibles jusqu’à son importation explicite."
     },
     "service": {
       "confirm_uninstall": "Cette opération supprimera TOUTES les données, configurations et le compte système. Continuer ? [o/N]",
@@ -1382,6 +1407,52 @@
         "root_required_for_account": "Les privilèges root sont nécessaires pour créer un compte de service système",
         "user_creation_tool_missing": "Ni useradd ni adduser n’est disponible",
         "group_creation_tool_missing": "Ni groupadd ni addgroup n’est disponible"
+      }
+    },
+    "homepage": {
+      "title": "Base mondiale de villes",
+      "description": "Accédez à des données détaillées sur les villes du monde entier. Recherchez, filtrez et découvrez des villes grâce aux fonctions de géolocalisation.",
+      "actions": {
+        "search": {
+          "label": "Commencer la recherche"
+        },
+        "api_docs": {
+          "label": "Voir la documentation de l’API"
+        }
+      },
+      "stats": {
+        "cities": {
+          "label": "Villes",
+          "value": "{count}"
+        },
+        "countries": {
+          "label": "Pays",
+          "value": "{count}"
+        }
+      },
+      "sections": {
+        "features": {
+          "title": "Fonctions puissantes",
+          "description": "Tout ce qu’il faut pour utiliser les données des villes",
+          "items": {
+            "smart_search": {
+              "label": "Recherche intelligente",
+              "description": "Recherchez des villes par nom avec des résultats immédiats."
+            },
+            "geolocation": {
+              "label": "Géolocalisation",
+              "description": "Trouvez la ville la plus proche de coordonnées données."
+            },
+            "rest_api": {
+              "label": "API REST",
+              "description": "Une API REST en lecture seule avec des réponses JSON."
+            }
+          }
+        },
+        "quick_start": {
+          "title": "Démarrage rapide",
+          "description": "Essayez l’API avec ces exemples"
+        }
       }
     }
   }

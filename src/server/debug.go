@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/apimgr/citylist/src/common/i18n"
 	"github.com/apimgr/citylist/src/mode"
 	"github.com/apimgr/citylist/src/server/metrics"
 	"github.com/go-chi/chi/v5"
@@ -42,6 +44,7 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 		r.Get("/memory", s.handleDebugMemory)
 		r.Get("/goroutines", s.handleDebugGoroutines)
 		r.Get("/error500", s.handleDebugError500)
+		r.Get("/components", s.handleDebugComponents)
 	})
 }
 
@@ -58,7 +61,7 @@ func (s *Server) debugAuthMiddleware(next http.Handler) http.Handler {
 func (s *Server) requireOperatorToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.validOperatorBearer(r) {
-			s.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "An operator Bearer token is required.")
+			s.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", i18n.Translate(i18n.LangFromRequest(r), "errors.unauthorized"))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -87,17 +90,17 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, _ *http.Request) {
 	s.respondJSON(w, http.StatusOK, variables)
 }
 
-func (s *Server) handleDebugConfig(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleDebugConfig(w http.ResponseWriter, r *http.Request) {
 	s.configMu.RLock()
 	serialized, err := yaml.Marshal(s.cfg)
 	s.configMu.RUnlock()
 	if err != nil {
-		s.respondError(w, http.StatusInternalServerError, "DEBUG_CONFIG_FAILED", "Configuration could not be read.")
+		s.respondError(w, http.StatusInternalServerError, "DEBUG_CONFIG_FAILED", i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"))
 		return
 	}
 	var value map[string]any
 	if err := yaml.Unmarshal(serialized, &value); err != nil {
-		s.respondError(w, http.StatusInternalServerError, "DEBUG_CONFIG_FAILED", "Configuration could not be read.")
+		s.respondError(w, http.StatusInternalServerError, "DEBUG_CONFIG_FAILED", i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"))
 		return
 	}
 	s.respondJSON(w, http.StatusOK, redactDebugConfig(value))
@@ -137,14 +140,14 @@ func debugSensitiveKey(key string) bool {
 	return false
 }
 
-func (s *Server) handleDebugRoutes(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
 	routes := make([]map[string]string, 0)
 	err := chi.Walk(s.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		routes = append(routes, map[string]string{"method": method, "route": route})
 		return nil
 	})
 	if err != nil {
-		s.respondError(w, http.StatusInternalServerError, "DEBUG_ROUTES_FAILED", "Routes could not be listed.")
+		s.respondError(w, http.StatusInternalServerError, "DEBUG_ROUTES_FAILED", i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"))
 		return
 	}
 	s.respondJSON(w, http.StatusOK, map[string]any{"count": len(routes), "routes": routes})
@@ -226,16 +229,42 @@ func (s *Server) handleDebugError500(w http.ResponseWriter, r *http.Request) {
 	s.renderError(w, r, http.StatusInternalServerError, "This is the deterministic debug error page.")
 }
 
+func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "debug-components.tmpl", nil)
+}
+
 func (s *Server) debugMiddleware(next http.Handler) http.Handler {
-	if !mode.IsDebugEnabled() {
+	if !mode.IsDebugEnabled() || !s.cfg.Web.Headers.ServerTimingInDebugOnly {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		wrapped := &serverTimingResponseWriter{WrapResponseWriter: middleware.NewWrapResponseWriter(w, r.ProtoMajor), started: started}
 		next.ServeHTTP(wrapped, r)
 		s.debugLog(r, wrapped.Status(), wrapped.BytesWritten(), time.Since(started))
 	})
+}
+
+type serverTimingResponseWriter struct {
+	middleware.WrapResponseWriter
+	started time.Time
+	wrote   bool
+}
+
+func (w *serverTimingResponseWriter) WriteHeader(status int) {
+	if w.wrote {
+		return
+	}
+	w.wrote = true
+	w.Header().Set("Server-Timing", "total;dur="+strconv.FormatFloat(float64(time.Since(w.started))/float64(time.Millisecond), 'f', 1, 64))
+	w.WrapResponseWriter.WriteHeader(status)
+}
+
+func (w *serverTimingResponseWriter) Write(body []byte) (int, error) {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.WrapResponseWriter.Write(body)
 }
 
 func (s *Server) debugLog(r *http.Request, status, size int, duration time.Duration) {

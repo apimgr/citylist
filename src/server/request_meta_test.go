@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/citylist/src/config"
@@ -73,6 +74,16 @@ func TestBuildURLUsesTrustedProxyHeadersAndSafeHost(t *testing.T) {
 	got = s.BuildURL(request, "/")
 	if got != "http://backend.local:8080/" {
 		t.Fatalf("untrusted forwarded host was accepted: %q", got)
+	}
+}
+
+func TestBuildURLWithoutRequestNeverUsesConfiguredFQDNOrLocalhost(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.FQDN = "reference-only.example.test"
+	s := testServerWithConfig(t, cfg)
+	got := s.BuildURL(nil, "/server/help")
+	if strings.Contains(got, "localhost") || strings.Contains(got, cfg.Server.FQDN) {
+		t.Fatalf("BuildURL without a request used a forbidden guessed host: %q", got)
 	}
 }
 

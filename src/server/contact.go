@@ -102,7 +102,7 @@ func (s *Server) handleContactAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, HEAD, POST")
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts GET, HEAD, and POST requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	s.handleContactSubmission(w, r, true)
@@ -469,12 +469,12 @@ func (s *Server) handleContactAPIGet(w http.ResponseWriter, r *http.Request) {
 	}
 	formToken, err := s.newContactFormToken(r.Context())
 	if err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", "Contact service is temporarily unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	captcha, err := s.contactCaptcha(r.Context(), r)
 	if err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", "Contact service is temporarily unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	data := map[string]any{
@@ -569,7 +569,7 @@ func (s *Server) handleContactSubmission(w http.ResponseWriter, r *http.Request,
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This route accepts POST requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, contactBodyLimit)
@@ -661,7 +661,7 @@ func (s *Server) handleContactSubmission(w http.ResponseWriter, r *http.Request,
 		}
 		reviewToken, err := s.newContactReviewToken(r.Context(), values, kind, securityID, honeypot)
 		if err != nil {
-			s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", "Contact service is temporarily unavailable")
+			s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 			return
 		}
 		formToken, _ := s.newContactFormToken(r.Context())
@@ -968,7 +968,7 @@ func contactFieldHash(values contactSubmission, kind, securityID string) string 
 func (s *Server) handleContactConfirm(w http.ResponseWriter, r *http.Request, api bool, values contactSubmission, kind, securityID string, securityWindow int64) {
 	secrets, err := s.installationSecretCandidates(r.Context())
 	if err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", "Contact service is temporarily unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	parts := strings.Split(values["review_token"], ".")
@@ -1013,9 +1013,9 @@ func (s *Server) handleContactConfirm(w http.ResponseWriter, r *http.Request, ap
 		return
 	}
 	if kind == "security" {
-		trackingID, statusToken, encryptedBody, bodyAlgorithm, err := s.storeSecurityReport(r.Context(), values, securityWindow, r.UserAgent(), i18n.LangFromRequest(r))
+		trackingID, statusToken, encryptedBody, bodyAlgorithm, err := s.storeSecurityReport(r, r.Context(), values, securityWindow, r.UserAgent(), i18n.LangFromRequest(r))
 		if err != nil {
-			s.respondError(w, http.StatusServiceUnavailable, "SECURITY_REPORT_UNAVAILABLE", "Security reports cannot be accepted right now")
+			s.respondError(w, http.StatusServiceUnavailable, "SECURITY_REPORT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 			return
 		}
 		acknowledgmentSent := false
@@ -1034,7 +1034,7 @@ func (s *Server) handleContactConfirm(w http.ResponseWriter, r *http.Request, ap
 		return
 	}
 	if err := s.deliverContact(r.Context(), r, kind, values, ""); err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_DELIVERY_FAILED", "The report could not be delivered right now")
+		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_DELIVERY_FAILED", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	s.markContactDuplicate(values, kind)
@@ -1064,13 +1064,13 @@ func (s *Server) renderContactForm(w http.ResponseWriter, r *http.Request, kind 
 	view := s.contactPageView(r, kind, values, securityID)
 	token, err := s.newContactFormToken(r.Context())
 	if err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", "Contact service is temporarily unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	view.FormToken, view.FormError = token, message
 	captcha, err := s.contactCaptcha(r.Context(), r)
 	if err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", "Contact service is temporarily unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "CONTACT_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	view.CaptchaProvider = fmt.Sprint(captcha["provider"])
@@ -1159,7 +1159,7 @@ func (s *Server) contactSuccess(w http.ResponseWriter, r *http.Request, api bool
 	s.renderContactPage(w, r, view)
 }
 
-func (s *Server) storeSecurityReport(ctx context.Context, values contactSubmission, idWindow int64, userAgent, lang string) (string, string, []byte, string, error) {
+func (s *Server) storeSecurityReport(r *http.Request, ctx context.Context, values contactSubmission, idWindow int64, userAgent, lang string) (string, string, []byte, string, error) {
 	if s.store == nil {
 		return "", "", nil, "", errors.New("application database is unavailable")
 	}
@@ -1177,10 +1177,10 @@ func (s *Server) storeSecurityReport(ctx context.Context, values contactSubmissi
 		return "", "", nil, "", err
 	}
 	trackingID := "sec_" + hex.EncodeToString(idBytes[:])
-	bodyText := contactEmailBody(lang, "security", values, trackingID)
+	bodyText := contactEmailBody(r, lang, "security", values, trackingID)
 	bodyText += i18n.Translate(lang, "email.body.application_version") + ": " + sanitizeLogValue(s.version) + "\r\n"
 	bodyText += i18n.Translate(lang, "email.body.commit_hash") + ": " + sanitizeLogValue(s.commit) + "\r\n"
-	bodyText += i18n.Translate(lang, "email.body.submitted_at") + ": " + time.Now().UTC().Format(time.RFC3339Nano) + "\r\n"
+	bodyText += i18n.Translate(lang, "email.body.submitted_at") + ": " + i18n.FormatTime(r, time.Now(), lang) + "\r\n"
 	bodyText += i18n.Translate(lang, "email.body.request_user_agent") + ": " + sanitizeLogValue(userAgent) + "\r\n"
 	contactData, err := json.Marshal(map[string]string{"name": values["name"], "email": values["email"], "researcher_gpg": values["researcher_gpg"]})
 	if err != nil {
@@ -1352,7 +1352,7 @@ func (s *Server) handleSecurityReportStatus(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "This page accepts GET requests")
+		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
 	trackingID := chi.URLParam(r, "trackingID")
@@ -1388,7 +1388,7 @@ func (s *Server) handleSecurityReportStatus(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
-		s.respondError(w, http.StatusServiceUnavailable, "STATUS_UNAVAILABLE", "Report status is temporarily unavailable")
+		s.respondError(w, http.StatusServiceUnavailable, "STATUS_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.unavailable"))
 		return
 	}
 	lang := i18n.LangFromRequest(r)
@@ -1823,7 +1823,7 @@ func (s *Server) deliverContact(ctx context.Context, r *http.Request, kind strin
 		return errors.New("contact sender is invalid")
 	}
 	lang := i18n.LangFromRequest(r)
-	body := contactEmailBody(lang, kind, values, trackingID)
+	body := contactEmailBody(r, lang, kind, values, trackingID)
 	message := contactMailMessage{FromName: from.Name, From: fromEmail, To: to, ReplyTo: strings.TrimSpace(values["email"]), Subject: i18n.TranslateFormat(lang, "email.subjects.contact_submission", map[string]string{"app_name": "Citylist", "subject": contactSubject(kind, values)}), Text: body}
 	if err := contactMailSender(ctx, s.cfg.Server.Notifications.Email.SMTP, message, requestFQDN(r)); err != nil {
 		return errors.Join(webhookErr, err)
@@ -1839,7 +1839,7 @@ func requestFQDN(r *http.Request) string {
 	return strings.TrimSuffix(host, ".")
 }
 
-func contactEmailBody(lang, kind string, values contactSubmission, trackingID string) string {
+func contactEmailBody(r *http.Request, lang, kind string, values contactSubmission, trackingID string) string {
 	var body strings.Builder
 	fieldLabel := func(name string) string { return i18n.Translate(lang, "contact.field_"+name) }
 	body.WriteString(i18n.Translate(lang, "email.body.field_type") + ": " + i18n.Translate(lang, "contact.type_"+kind) + "\r\n")
@@ -1867,6 +1867,7 @@ func contactEmailBody(lang, kind string, values contactSubmission, trackingID st
 			body.WriteString(fieldLabel(key) + ": " + value + "\r\n")
 		}
 	}
+	body.WriteString(i18n.Translate(lang, "email.body.submitted_at") + ": " + i18n.FormatTime(r, time.Now(), lang) + "\r\n")
 	return body.String()
 }
 
@@ -2003,7 +2004,7 @@ func buildContactMIME(message contactMailMessage, fqdn string) ([]byte, error) {
 	if message.ReplyTo != "" {
 		fmt.Fprintf(&output, "Reply-To: <%s>\r\n", message.ReplyTo)
 	}
-	fmt.Fprintf(&output, "Subject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n", mime.QEncoding.Encode("UTF-8", message.Subject), time.Now().Format(time.RFC1123Z), messageID, fqdn)
+			fmt.Fprintf(&output, "Subject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n", mime.QEncoding.Encode("UTF-8", message.Subject), time.Now().UTC().Format(time.RFC1123Z), messageID, fqdn)
 	if len(message.Attachment) == 0 {
 		output.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 		encoder := quotedprintable.NewWriter(&output)

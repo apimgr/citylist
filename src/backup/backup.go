@@ -55,6 +55,7 @@ type Options struct {
 	Password          string
 	ComplianceEnabled bool
 	SnapshotDatabase  SnapshotDatabase
+	AppSecretsFile    string
 	Now               func() time.Time
 }
 
@@ -115,6 +116,9 @@ func (o Options) normalized() (Options, error) {
 	}
 	if o.TempDir == "" {
 		return o, errors.New("project-scoped temporary directory is required for backups")
+	}
+	if o.AppSecretsFile == "" {
+		return o, errors.New("application secrets export is required for backups")
 	}
 	return o, nil
 }
@@ -189,7 +193,11 @@ func create(ctx context.Context, options Options, outputPath, backupType, basePa
 			return manifest, fmt.Errorf("snapshot database: %w", err)
 		}
 	}
-	sources, err := collectSources(ctx, options, databasePath)
+	sanitizedSecrets, err := sanitizedSecretsCopy(options.ConfigDir, workingDir)
+	if err != nil {
+		return manifest, err
+	}
+	sources, err := collectSources(ctx, options, databasePath, sanitizedSecrets)
 	if err != nil {
 		return manifest, err
 	}
@@ -368,7 +376,7 @@ type sourceFile struct {
 	file ManifestFile
 }
 
-func collectSources(ctx context.Context, options Options, databasePath string) ([]sourceFile, error) {
+func collectSources(ctx context.Context, options Options, databasePath, sanitizedSecrets string) ([]sourceFile, error) {
 	var result []sourceFile
 	add := func(sourcePath, target, name string) error {
 		info, err := os.Lstat(sourcePath)
@@ -421,7 +429,6 @@ func collectSources(ctx context.Context, options Options, databasePath string) (
 	}
 	for _, item := range []struct{ source, archive string }{
 		{filepath.Join(options.ConfigDir, "yaml.d"), "yaml.d"},
-		{filepath.Join(options.ConfigDir, "secrets.yml"), "secrets.yml"},
 		{filepath.Join(options.ConfigDir, "assets"), "assets"},
 		{filepath.Join(options.ConfigDir, "security"), "security"},
 		{filepath.Join(options.ConfigDir, "template"), "template"},
@@ -430,10 +437,21 @@ func collectSources(ctx context.Context, options Options, databasePath string) (
 			return nil, err
 		}
 	}
+	if sanitizedSecrets != "" {
+		if err := add(sanitizedSecrets, "config", "secrets.yml"); err != nil {
+			return nil, fmt.Errorf("backup sanitized secrets.yml: %w", err)
+		}
+	}
 	if databasePath != "" {
 		if err := add(databasePath, "database", "server.db"); err != nil {
 			return nil, fmt.Errorf("backup database: %w", err)
 		}
+	}
+	if _, err := os.Stat(options.AppSecretsFile); err != nil {
+		return nil, fmt.Errorf("required application secrets export is unavailable: %w", err)
+	}
+	if err := add(options.AppSecretsFile, "database", "app_secrets.json"); err != nil {
+		return nil, fmt.Errorf("backup application secrets: %w", err)
 	}
 	if options.IncludeSSL {
 		if err := add(filepath.Join(options.ConfigDir, "ssl"), "config", "ssl"); err != nil {

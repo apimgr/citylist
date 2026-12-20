@@ -23,6 +23,7 @@ type backupFixture struct {
 	configFile string
 	dataDir    string
 	database   string
+	secrets    string
 	backupDir  string
 	sourceDB   string
 	options    Options
@@ -51,6 +52,7 @@ func newBackupFixture(t *testing.T) *backupFixture {
 		database:   filepath.Join(root, "data", "db", "server.db"),
 		backupDir:  filepath.Join(root, "backups"),
 		sourceDB:   filepath.Join(root, "source.db"),
+		secrets:    filepath.Join(root, "tmp", "app_secrets.json"),
 	}
 	for _, directory := range []string{fixture.tempDir, fixture.configDir, filepath.Dir(fixture.database), fixture.backupDir} {
 		if err := os.MkdirAll(directory, 0700); err != nil {
@@ -58,6 +60,12 @@ func newBackupFixture(t *testing.T) *backupFixture {
 		}
 	}
 	if err := os.WriteFile(fixture.configFile, []byte("server:\n  mode: test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.configDir, "secrets.yml"), []byte("server:\n  token: operator-token-secret\n  backup:\n    encryption_password: archive-password-secret\n  database:\n    token: remote-database-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixture.secrets, []byte("[]"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(fixture.configDir, "yaml.d"), 0700); err != nil {
@@ -78,15 +86,16 @@ func newBackupFixture(t *testing.T) *backupFixture {
 	}
 	now := time.Date(2025, time.January, 8, 2, 0, 0, 0, time.UTC)
 	fixture.options = Options{
-		ProjectName:  "citylist",
-		AppVersion:   "1.2.3",
-		ConfigDir:    fixture.configDir,
-		ConfigFile:   fixture.configFile,
-		DataDir:      fixture.dataDir,
-		DatabasePath: fixture.database,
-		BackupDir:    fixture.backupDir,
-		TempDir:      fixture.tempDir,
-		Now:          func() time.Time { return now },
+		ProjectName:    "citylist",
+		AppVersion:     "1.2.3",
+		ConfigDir:      fixture.configDir,
+		ConfigFile:     fixture.configFile,
+		DataDir:        fixture.dataDir,
+		DatabasePath:   fixture.database,
+		BackupDir:      fixture.backupDir,
+		TempDir:        fixture.tempDir,
+		AppSecretsFile: fixture.secrets,
+		Now:            func() time.Time { return now },
 		SnapshotDatabase: func(_ context.Context, destination string) error {
 			return copyBackupTestFile(fixture.sourceDB, destination)
 		},
@@ -166,10 +175,19 @@ func TestCreateAndVerifyFullBackupContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readArchive() error: %v", err)
 	}
-	for _, name := range []string{"config/server.yml", "config/yaml.d/site.yml", "config/assets/remove-me.svg", "database/server.db"} {
+	for _, name := range []string{"config/server.yml", "config/secrets.yml", "config/yaml.d/site.yml", "config/assets/remove-me.svg", "database/server.db", "database/app_secrets.json"} {
 		if _, ok := files[name]; !ok {
 			t.Errorf("backup is missing required file %q", name)
 		}
+	}
+	secretsCopy := string(files["config/secrets.yml"])
+	for _, forbidden := range []string{"operator-token-secret", "archive-password-secret"} {
+		if strings.Contains(secretsCopy, forbidden) {
+			t.Errorf("backup secrets.yml contains a protected value %q", forbidden)
+		}
+	}
+	if !strings.Contains(secretsCopy, "remote-database-secret") {
+		t.Fatal("backup secrets.yml did not preserve unrelated credentials")
 	}
 	if _, ok := files["data/db/server.db"]; ok {
 		t.Fatal("live SQLite database was archived as optional data")
@@ -186,15 +204,57 @@ func TestRemoteStyleBackupWithoutLocalDatabase(t *testing.T) {
 		t.Fatalf("Create() without a local database: %v", err)
 	}
 	for _, file := range manifest.Files {
-		if file.Target == "database" {
+		if file.Target == "database" && file.Path == "server.db" {
 			t.Fatalf("remote-style backup unexpectedly contains a database: %+v", file)
 		}
 	}
 	limits := DefaultLimits()
 	limits.TempDir = fixture.tempDir
-	restoreOptions := RestoreOptions{ConfigDir: fixture.configDir, ConfigFile: fixture.configFile, DataDir: fixture.dataDir, TempDir: fixture.tempDir}
+	restoreOptions := RestoreOptions{ConfigDir: fixture.configDir, ConfigFile: fixture.configFile, DataDir: fixture.dataDir, AppSecretsFile: filepath.Join(fixture.root, "restore-secrets", "app_secrets.json"), TempDir: fixture.tempDir}
 	if _, err := Restore(context.Background(), filepath.Join(fixture.backupDir, "citylist_remote.tar.gz"), "", restoreOptions, limits); err != nil {
 		t.Fatalf("Restore() without a local database: %v", err)
+	}
+}
+
+func TestRestorePreservesLiveRemoteKeyMaterial(t *testing.T) {
+	fixture := newBackupFixture(t)
+	securityDir := filepath.Join(fixture.configDir, "security")
+	if err := os.MkdirAll(securityDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"pgp.priv.asc.enc": "archived-private", "pgp.pub.asc": "archived-public"} {
+		if err := os.WriteFile(filepath.Join(securityDir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := "citylist_remote_key_material.tar.gz"
+	if _, err := Create(context.Background(), fixture.options, name); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+	for key, content := range map[string]string{"pgp.priv.asc.enc": "live-private", "pgp.pub.asc": "live-public"} {
+		if err := os.WriteFile(filepath.Join(securityDir, key), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secretDestination := filepath.Join(fixture.root, "preserved", "app_secrets.json")
+	options := RestoreOptions{
+		ConfigDir: fixture.configDir, ConfigFile: fixture.configFile, DataDir: fixture.dataDir,
+		DatabasePath: fixture.database, AppSecretsFile: secretDestination, PreserveRemoteKeyMaterial: true,
+		TempDir: fixture.tempDir,
+	}
+	limits := DefaultLimits()
+	limits.TempDir = fixture.tempDir
+	if _, err := Restore(context.Background(), filepath.Join(fixture.backupDir, name), "", options, limits); err != nil {
+		t.Fatalf("Restore() error: %v", err)
+	}
+	for key, want := range map[string]string{"pgp.priv.asc.enc": "live-private", "pgp.pub.asc": "live-public"} {
+		contents, err := os.ReadFile(filepath.Join(securityDir, key))
+		if err != nil || string(contents) != want {
+			t.Errorf("preserved %s = %q, %v; want %q", key, contents, err, want)
+		}
+	}
+	if _, err := os.Stat(secretDestination); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("preserved key material restore wrote archived app secrets: stat error %v", err)
 	}
 }
 
@@ -221,7 +281,7 @@ func TestExternalTLSFilesAreArchivedAndRestorePathsAreRewritten(t *testing.T) {
 	limits.TempDir = fixture.tempDir
 	restoreOptions := RestoreOptions{
 		ConfigDir: fixture.configDir, ConfigFile: fixture.configFile, DataDir: fixture.dataDir,
-		DatabasePath: fixture.database, TempDir: fixture.tempDir,
+		DatabasePath: fixture.database, AppSecretsFile: filepath.Join(fixture.root, "restore-secrets", "app_secrets.json"), TempDir: fixture.tempDir,
 	}
 	if _, err := Restore(context.Background(), path, "", restoreOptions, limits); err != nil {
 		t.Fatalf("Restore() error: %v", err)
@@ -368,7 +428,7 @@ func TestIncrementalVerifyAndRestoreAppliesDeletion(t *testing.T) {
 	databasePath := filepath.Join(dataDir, "db", "server.db")
 	options := RestoreOptions{
 		ConfigDir: configDir, ConfigFile: filepath.Join(configDir, "server.yml"),
-		DataDir: dataDir, DatabasePath: databasePath, TempDir: fixture.tempDir,
+		DataDir: dataDir, DatabasePath: databasePath, AppSecretsFile: filepath.Join(restoreRoot, "secrets", "app_secrets.json"), TempDir: fixture.tempDir,
 	}
 	if _, err := Restore(context.Background(), incrementalPath, "", options, limits); err != nil {
 		t.Fatalf("Restore() incremental error: %v", err)
@@ -445,7 +505,7 @@ func TestRestoreLimitsRejectArchiveWithoutChangingTargets(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte("preserve-me"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	options := RestoreOptions{ConfigDir: configDir, ConfigFile: configFile, DataDir: filepath.Join(root, "data"), DatabasePath: filepath.Join(root, "data", "db", "server.db"), TempDir: fixture.tempDir}
+	options := RestoreOptions{ConfigDir: configDir, ConfigFile: configFile, DataDir: filepath.Join(root, "data"), DatabasePath: filepath.Join(root, "data", "db", "server.db"), AppSecretsFile: filepath.Join(root, "secrets", "app_secrets.json"), TempDir: fixture.tempDir}
 	limits := DefaultLimits()
 	limits.TempDir = fixture.tempDir
 	limits.MaxFiles = 1
@@ -496,5 +556,25 @@ func TestPruneKeepsNewestFullAndIsIdempotent(t *testing.T) {
 	})
 	if err != nil || len(deleted) != 0 {
 		t.Fatalf("second Prune() = %v, %v; want no-op", deleted, err)
+	}
+}
+
+func TestPruneTreatsDisabledWeeklyRetentionAsDaily(t *testing.T) {
+	fixture := newBackupFixture(t)
+	sunday := time.Date(2025, time.January, 5, 0, 0, 0, 0, time.UTC)
+	fixture.options.Now = func() time.Time { return sunday }
+	name := "citylist_backup_2025-01-05.tar.gz"
+	if _, err := Create(context.Background(), fixture.options, name); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+	deleted, err := Prune(context.Background(), RetentionOptions{
+		ProjectName: "citylist", BackupDir: fixture.backupDir, MaxBackups: 1,
+		Now: sunday, KeepWeekly: 0,
+	})
+	if err != nil || len(deleted) != 0 {
+		t.Fatalf("Prune() = %v, %v; want to retain Sunday full backup as a daily backup", deleted, err)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.backupDir, name)); err != nil {
+		t.Fatalf("Sunday full backup was pruned: %v", err)
 	}
 }

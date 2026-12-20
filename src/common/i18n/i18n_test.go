@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 var placeholderPattern = regexp.MustCompile(`\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
@@ -357,4 +358,31 @@ func contains(values []string, wanted string) bool {
 		}
 	}
 	return false
+}
+
+func TestFormatTimeUsesConfiguredZoneAndTorUTC(t *testing.T) {
+	t.Setenv("TZ", "America/New_York")
+	value := time.Date(2024, time.December, 31, 23, 30, 0, 0, time.UTC)
+	clearnet := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
+	if got := FormatTime(clearnet, value, "en"); got != "12/31/2024 6:30 PM" {
+		t.Fatalf("clearnet format = %q", got)
+	}
+	onion := WithTorRequest(httptest.NewRequest(http.MethodGet, "https://example.test/", nil))
+	if got := FormatTime(onion, value, "en"); got != "12/31/2024 11:30 PM" {
+		t.Fatalf("Tor format = %q", got)
+	}
+	if got := FormatTime(onion, value, "ar"); got != "٣١/١٢/٢٠٢٤ ١١:٣٠ م" {
+		t.Fatalf("Arabic Tor format = %q", got)
+	}
+}
+
+func TestFormatTimeInZoneUsesExplicitIANAZone(t *testing.T) {
+	t.Setenv("TZ", "Pacific/Honolulu")
+	value := time.Date(2024, time.December, 31, 23, 30, 0, 0, time.UTC)
+	if got := FormatTimeInZone(value, "de", "Europe/Berlin"); got != "01.01.2025 00:30" {
+		t.Fatalf("explicit-zone format = %q", got)
+	}
+	if got := FormatTimeInZone(value, "en", "invalid/zone"); got != "12/31/2024 11:30 PM" {
+		t.Fatalf("invalid-zone fallback = %q", got)
+	}
 }

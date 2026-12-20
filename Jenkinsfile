@@ -13,6 +13,10 @@ pipeline {
         BINDIR = 'binaries'
         RELDIR = 'releases'
         INTERNAL_NAME = 'citylist'
+        DOCKER_MEM = '4g'
+        DOCKER_CPUS = '2'
+        DOCKER_CPU_SHARES = '256'
+        DOCKER_TIMEOUT = '3600'
         // Jenkins-native Go caches: persistent directories on the agent under JENKINS_HOME, never user home paths
         GO_CACHE = "${JENKINS_HOME}/cache/${PROJECT_ORG}/${PROJECT_NAME}/go-mod"
         GO_BUILD = "${JENKINS_HOME}/cache/${PROJECT_ORG}/${PROJECT_NAME}/go-build"
@@ -95,7 +99,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -113,7 +117,7 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -132,7 +136,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -150,7 +154,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -169,7 +173,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -187,7 +191,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -206,7 +210,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -224,7 +228,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -251,7 +255,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -269,7 +273,7 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -287,7 +291,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -305,7 +309,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -323,7 +327,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -341,7 +345,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -359,7 +363,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -377,7 +381,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -404,7 +408,7 @@ pipeline {
                 sh '''
                     for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
                         os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
-                        docker run --rm \
+                        timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                             --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                             -v ${WORKSPACE}:/app \
                             -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -422,14 +426,29 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" -i \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
-                        casjaysdev/go:latest \
-                        go test -v -cover ./...
+                        -e PROJECT_ORG -e INTERNAL_NAME \
+                        casjaysdev/go:latest sh -s <<'CONTAINER_SCRIPT'
+                            set -eu
+                            mkdir -p "/tmp/$PROJECT_ORG"
+                            COVDIR=$(mktemp -d "/tmp/$PROJECT_ORG/$INTERNAL_NAME-XXXXXX")
+                            trap 'rm -rf "$COVDIR"' EXIT
+                            go vet ./...
+                            staticcheck ./...
+                            govulncheck ./...
+                            shellcheck tests/*.sh
+                            shfmt -d -i 2 -ci tests/*.sh
+                            mkdir -p "$COVDIR/data"
+                            TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
+                            go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
+                            COVERAGE=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print $3}')
+                            awk -v coverage="$COVERAGE" 'BEGIN {if (coverage < 60) {printf "coverage %.1f%% is below the 60%% minimum\n", coverage; exit 1}}'
+SCRIPT
                 '''
             }
         }
@@ -457,10 +476,14 @@ pipeline {
                             withEnv(["TRUFFLEHOG_BASE_COMMIT=${baseCommit}"]) {
                                 sh '''
                                     if [ -n "$TRUFFLEHOG_BASE_COMMIT" ]; then
-                                        docker run --rm -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog:latest \
+                                        timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                                            --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                            -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog:latest \
                                             git file://. --since-commit "$TRUFFLEHOG_BASE_COMMIT" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
                                     else
-                                        docker run --rm -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog:latest \
+                                        timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                                            --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                            -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog:latest \
                                             git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
                                     fi
                                 '''
@@ -482,7 +505,8 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -498,7 +522,9 @@ pipeline {
                     steps {
                         sh '''
                             docker build -t local/scan-target:ci -f docker/Dockerfile .
-                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+                            timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
                                 image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci
                         '''
                     }
@@ -533,7 +559,7 @@ pipeline {
                 '''
                 // SBOM tooling lives in the build image - never install it on the agent
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -w /app \
@@ -573,7 +599,7 @@ pipeline {
                 '''
                 // SBOM tooling lives in the build image - never install it on the agent
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -w /app \
@@ -613,7 +639,7 @@ pipeline {
                 '''
                 // SBOM tooling lives in the build image - never install it on the agent
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -w /app \

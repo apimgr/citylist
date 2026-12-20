@@ -1,21 +1,22 @@
 <!doctype html>
 <html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}">
 <head>{{.Head}}<link rel="stylesheet" href="{{asset (printf "%s/static/css/public.css" .BaseURL)}}"></head>
-<body>
+<body data-build-stamp="{{.BuildStamp}}" data-toast-position="{{.ToastPosition}}" data-toast-duration="{{.ToastDuration}}" data-toast-warning-duration="{{.ToastWarningDuration}}">
   <a class="skip-link" href="#main-content">{{t .Lang "common.skip_main"}}</a>
   <a class="skip-link" href="#navigation">{{t .Lang "common.skip_navigation"}}</a>
-  {{.TrackingNoscript}}
-  {{.SiteBanners}}
+  <div data-js-banner-region>{{.ConsentBanner}}{{.SiteBanners}}</div>
   {{template "public-header" .}}
+  <main id="main-content" class="{{.MainClass}}">{{.MainContent}}</main>
   <nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main"}}">
-    <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
-    <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
-    <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link active" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
+    <label for="nav-toggle" class="nav-close" aria-label="{{t .Lang "nav.close"}}">×</label>
+    <a href="{{.BaseURL}}/" {{if eq .CurrentPath "/"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.home"}}</a>
+    <a href="{{.BaseURL}}/search" {{if eq .CurrentPath "/search"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "common.search"}}</a>
+    <a href="{{.BaseURL}}/coordinates" {{if eq .CurrentPath "/coordinates"}}class="nav-link" aria-current="page"{{else}}class="nav-link"{{end}}>{{t .Lang "coordinates.title"}}</a>
   </nav>
   <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>
-  <main id="main-content" class="{{.MainClass}}">{{.MainContent}}</main>
+  {{operatorHTML "footer"}}
   {{template "public-footer" .}}
-  {{.ConsentBanner}}
+  {{.TrackingNoscript}}
   <script id="offline-strings" type="application/json">{{.OfflineStrings}}</script>
   <script src="{{asset (printf "%s/static/js/app.js" .BaseURL)}}" defer></script>
   {{.PageScripts}}

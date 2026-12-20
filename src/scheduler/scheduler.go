@@ -222,6 +222,7 @@ type Task struct {
 	Func        func() error
 	RetryOnFail bool
 	RetryDelay  time.Duration
+	Timeout     time.Duration
 	retryCount  int
 	LastRun     time.Time
 	NextRun     time.Time
@@ -260,6 +261,7 @@ type Scheduler struct {
 	store         *database.Store
 	catchUpWindow time.Duration
 	failureHook   func(string, error)
+	lockOwner     string
 	taskWG        sync.WaitGroup
 	mu            sync.RWMutex
 }
@@ -270,6 +272,28 @@ func New() *Scheduler {
 		tasks: make(map[string]*Task),
 		stop:  make(chan struct{}),
 	}
+}
+
+// SetLockOwner identifies the process acquiring persistent scheduler leases.
+func (s *Scheduler) SetLockOwner(owner string) {
+	s.mu.Lock()
+	s.lockOwner = strings.TrimSpace(owner)
+	s.mu.Unlock()
+}
+
+// SetTaskTimeout configures the lease duration for one task.
+func (s *Scheduler) SetTaskTimeout(name string, timeout time.Duration) error {
+	if timeout <= 0 {
+		return fmt.Errorf("task timeout must be positive")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, ok := s.tasks[name]
+	if !ok {
+		return fmt.Errorf("task %q is not registered", name)
+	}
+	task.Timeout = timeout
+	return nil
 }
 
 // SetFailureHook registers an observer for task failures.
@@ -330,11 +354,12 @@ func (s *Scheduler) EnableTask(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if task, ok := s.tasks[name]; ok {
-		wasEnabled, previousNextRun := task.Enabled, task.NextRun
+		previousNextRun := task.NextRun
 		task.Enabled = true
 		task.NextRun = nextTaskRun(task, time.Now())
 		if err := s.persistEnabled(task); err != nil {
-			task.Enabled, task.NextRun = wasEnabled, previousNextRun
+			task.Enabled = false
+			task.NextRun = previousNextRun
 			return fmt.Errorf("persist enabled state for task %q: %w", name, err)
 		}
 		return nil
@@ -347,11 +372,11 @@ func (s *Scheduler) DisableTask(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if task, ok := s.tasks[name]; ok {
-		wasEnabled := task.Enabled
+		previousEnabled := task.Enabled
 		task.Enabled = false
 		if err := s.persistEnabled(task); err != nil {
-			task.Enabled = wasEnabled
-			return fmt.Errorf("persist enabled state for task %q: %w", name, err)
+			task.Enabled = previousEnabled
+			return fmt.Errorf("persist disabled state for task %q: %w", name, err)
 		}
 		return nil
 	}
@@ -514,6 +539,12 @@ func (s *Scheduler) executeTask(task *Task) error {
 		s.mu.Lock()
 		task.running = false
 		task.NextRun = nextTaskRun(task, time.Now())
+		if errors.Is(err, errTaskLeaseHeld) {
+			task.LastStatus = "skipped"
+			task.LastError = err.Error()
+			s.mu.Unlock()
+			return err
+		}
 		task.LastStatus = "failed"
 		task.LastError = fmt.Sprintf("persist task start: %v", err)
 		task.FailCount++

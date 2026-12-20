@@ -7,6 +7,7 @@ import (
 
 var databaseObjects = map[string]struct{}{
 	"rate_limits": {}, "idx_rate_limits_window": {},
+	"server_state": {},
 	"audit_log": {}, "idx_audit_timestamp": {}, "idx_audit_category": {}, "idx_audit_actor_ip": {}, "idx_audit_target": {},
 	"scheduler_tasks": {}, "scheduler_history": {}, "idx_scheduler_history_task": {}, "idx_scheduler_history_started": {},
 	"backups": {}, "idx_backups_created": {},

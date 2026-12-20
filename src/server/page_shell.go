@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/apimgr/citylist/src/common/i18n"
 )
@@ -35,11 +36,26 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 	mainContent := rendered[mainMatch[4]:mainMatch[5]]
 	mainClass := "container container-md"
 	if classMatch := pageAttributeClass.FindStringSubmatch(mainAttrs); len(classMatch) == 2 {
+		classes := strings.Fields(classMatch[1])
 		width := "container-md"
-		if match := pageClassPattern.FindStringSubmatch(classMatch[1]); len(match) == 2 {
+		hasContainer := false
+		hasWidth := false
+		for _, className := range classes {
+			if className == "container" {
+				hasContainer = true
+			}
+			if match := pageClassPattern.FindStringSubmatch(className); len(match) == 2 {
 			width = "container-" + match[1]
+				hasWidth = true
+			}
 		}
-		mainClass = "container " + width
+		if !hasContainer {
+			classes = append(classes, "container")
+		}
+		if !hasWidth {
+			classes = append(classes, width)
+		}
+		mainClass = strings.Join(classes, " ")
 	}
 	head := ""
 	if start := strings.Index(strings.ToLower(rendered), "<head>"); start >= 0 {
@@ -70,6 +86,7 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 	if returnTo == "" {
 		returnTo = r.URL.RequestURI()
 	}
+	buildDate, buildDateISO := localizedTimestamp(r, s.buildDate, lang)
 	torAddress, i2pAddress := s.publishedOverlayAddresses()
 	offlineJSON, _ := json.Marshal(map[string]string{
 		"lang": lang, "dir": i18n.Direction(lang),
@@ -82,10 +99,13 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 		"Head": template.HTML(head), "MainClass": mainClass, "MainContent": template.HTML(mainContent), "PageScripts": template.HTML(scripts.String()),
 		"Lang": lang, "Dir": i18n.Direction(lang), "Theme": themePreference(r), "BaseURL": strings.TrimSuffix(s.baseURL, "/"),
 		"BrandTitle": s.brandTitle(), "LogoURL": s.imageURL("logo", r), "CurrentPath": r.URL.Path, "CSRFToken": data["CSRFToken"],
-		"LanguageName": languageName, "Version": s.version, "BuildDate": s.buildDate, "TorAddress": torAddress, "I2PAddress": i2pAddress,
+		"LanguageName": languageName, "Version": s.version, "BuildDate": buildDate, "BuildDateISO": buildDateISO, "TorAddress": torAddress, "I2PAddress": i2pAddress,
+		"BuildStamp": AssetStamp(),
 		"ReturnTo": returnTo, "NextTheme": nextTheme(themePreference(r)), "TrackingNoscript": data["TrackingNoscript"],
+		"ToastDuration": s.cfg.Server.Notifications.WebUI.Duration, "ToastWarningDuration": s.cfg.Server.Notifications.WebUI.WarningDuration,
 		"SiteBanners": data["SiteBanners"], "ConsentBanner": data["ConsentBanner"],
-		"OfflineStrings": template.JS(offlineJSON),
+		"IsPreferencesPage": r.URL.Path == "/server/preferences",
+		"OfflineStrings":    template.JS(offlineJSON),
 	}
 	var output strings.Builder
 	page, err := sharedPageShell.Clone()
@@ -97,4 +117,12 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 		return "", err
 	}
 	return output.String(), nil
+}
+
+func localizedTimestamp(r *http.Request, raw, lang string) (string, string) {
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return raw, ""
+	}
+	return i18n.FormatTime(r, parsed, lang), parsed.UTC().Format(time.RFC3339)
 }

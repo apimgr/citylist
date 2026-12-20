@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -198,6 +199,35 @@ func TestSnapshotCreatesConsistentPrivateSQLiteFile(t *testing.T) {
 	}
 }
 
+func TestSnapshotRejectsRemoteCacheReplica(t *testing.T) {
+	remote := &Store{remote: true, cache: &localCache{}}
+	if remote.HasLocalSnapshot() {
+		t.Fatal("remote cache was reported as a backupable local snapshot")
+	}
+	destination := filepath.Join(projectTempDir(t), "remote-cache.db")
+	err := remote.Snapshot(context.Background(), destination)
+	if err == nil || !strings.Contains(err.Error(), "derived replica") {
+		t.Fatalf("remote cache snapshot error = %v, want derived-replica rejection", err)
+	}
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("remote cache snapshot created a backup file: stat error = %v", err)
+	}
+}
+
+func TestHasLocalSnapshotRequiresPrimarySQLiteWriter(t *testing.T) {
+	if (&Store{}).HasLocalSnapshot() {
+		t.Fatal("store without a primary database was reported as snapshotable")
+	}
+	store, err := OpenSQLite(filepath.Join(projectTempDir(t), "snapshot-check.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if !store.HasLocalSnapshot() {
+		t.Fatal("local SQLite primary database was not reported as snapshotable")
+	}
+}
+
 func TestEnsureSchemaAppliesCanonicalSchedulerColumnUpdates(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(projectTempDir(t), "legacy.db"), DefaultPoolConfig())
 	if err != nil {
@@ -255,7 +285,7 @@ func TestEnsureSchemaAppliesCanonicalSchedulerColumnUpdates(t *testing.T) {
 	}
 }
 
-func TestEnsureSchemaMigratesIntegerTokenIDsToUUIDv7(t *testing.T) {
+func TestEnsureSchemaPreservesIntegerTokenIDsAndAddsPublicUUIDv7(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(projectTempDir(t), "legacy-tokens.db"), DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -273,6 +303,10 @@ func TestEnsureSchemaMigratesIntegerTokenIDsToUUIDv7(t *testing.T) {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(owner_id,kind,name,token_hash,token_prefix,token_enc) VALUES('legacy-owner','linked','migration','hash','own_legacyxx','encrypted')`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO api_tokens(owner_id,kind,name,token_hash,token_prefix,token_enc) VALUES('legacy-owner','primary',NULL,'primary-hash','own_primaryx','primary-encrypted')`)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -280,18 +314,42 @@ func TestEnsureSchemaMigratesIntegerTokenIDsToUUIDv7(t *testing.T) {
 	if err := store.EnsureSchema(ctx); err != nil {
 		t.Fatalf("EnsureSchema() migration error: %v", err)
 	}
-	var id, ownerID, kind, name, hash, prefix, last4, encrypted string
+	if err := store.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema() second migration error: %v", err)
+	}
+	var id, publicID, ownerID, kind, name, scope, hash, prefix, last4, encrypted string
 	if err := store.Read(ctx, func(ctx context.Context, reader Reader) error {
-		return reader.QueryRowContext(ctx, `SELECT id,owner_id,kind,name,token_hash,token_prefix,token_last4,token_enc FROM api_tokens`).Scan(&id, &ownerID, &kind, &name, &hash, &prefix, &last4, &encrypted)
+		return reader.QueryRowContext(ctx, `SELECT CAST(id AS TEXT),public_id,owner_id,kind,name,scope,token_hash,token_prefix,token_last4,token_enc FROM api_tokens WHERE kind = 'linked'`).Scan(&id, &publicID, &ownerID, &kind, &name, &scope, &hash, &prefix, &last4, &encrypted)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := uuid.Parse(id)
+	parsed, err := uuid.Parse(publicID)
 	if err != nil || parsed.Version() != 7 {
-		t.Fatalf("migrated token ID = %q, want UUID v7 (parse error %v)", id, err)
+		t.Fatalf("migrated token public ID = %q, want UUID v7 (parse error %v)", publicID, err)
 	}
-	if ownerID != "legacy-owner" || kind != "linked" || name != "migration" || hash != "hash" || prefix != "own_legacyxx" || last4 != "" || encrypted != "encrypted" {
+	if id != "1" || ownerID != "legacy-owner" || kind != "linked" || name != "migration" || scope != "read-write" || hash != "hash" || prefix != "own_legacyxx" || last4 != "" || encrypted != "encrypted" {
 		t.Fatalf("migrated token fields were not preserved: owner=%q kind=%q name=%q hash=%q prefix=%q last4=%q", ownerID, kind, name, hash, prefix, last4)
+	}
+	if store.TokenIDColumn() != "public_id" {
+		t.Fatalf("TokenIDColumn() = %q, want public_id", store.TokenIDColumn())
+	}
+	if err := store.Read(ctx, func(ctx context.Context, reader Reader) error {
+		var count int
+		if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_api_tokens_public_id' AND sql LIKE '%UNIQUE%'`).Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			return errors.New("api_tokens.public_id unique index was not created")
+		}
+		if err := reader.QueryRowContext(ctx, `SELECT scope FROM api_tokens WHERE kind = 'primary'`).Scan(&scope); err != nil {
+			return err
+		}
+		if scope != "global" {
+			return fmt.Errorf("migrated primary scope = %q, want global", scope)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -471,5 +529,67 @@ func TestIsBusyRecognizesSQLiteBusyCodes(t *testing.T) {
 	}
 	if isBusy(nil) || isBusy(sql.ErrNoRows) {
 		t.Fatal("non-busy errors were recognized as busy")
+	}
+}
+
+func TestAllowWeightedRateCountsRejectedAttemptsAndWeightsPreviousWindow(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(projectTempDir(t), "weighted-rate.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Unix(1_800_000_000, 0).UTC()
+	for index, want := range []bool{true, true, true, false} {
+		got, err := store.AllowWeightedRate(context.Background(), "hmac-key", start, time.Minute, 3)
+		if err != nil || got != want {
+			t.Fatalf("request %d = %t, %v; want %t", index+1, got, err, want)
+		}
+	}
+	got, err := store.AllowWeightedRate(context.Background(), "hmac-key", start.Add(time.Minute), time.Minute, 3)
+	if err != nil || got {
+		t.Fatalf("first request after rollover = %t, %v; want blocked by previous window", got, err)
+	}
+	got, err = store.AllowWeightedRate(context.Background(), "hmac-key", start.Add(2*time.Minute), time.Minute, 3)
+	if err != nil || !got {
+		t.Fatalf("request after weighted history elapsed = %t, %v; want allowed", got, err)
+	}
+}
+
+func TestWriteExcludedSkipsLocalCacheReconciliation(t *testing.T) {
+	root := projectTempDir(t)
+	store, err := OpenSQLite(filepath.Join(root, "excluded-write.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheStore, err := OpenSQLite(filepath.Join(root, "excluded-write-cache.db"), DefaultPoolConfig())
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.EnsureSchema(context.Background()); err != nil {
+		_ = cacheStore.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
+		_ = cacheStore.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	store.cache = &localCache{store: cacheStore, metadata: make(map[string]cacheTableMetadata), done: make(chan struct{})}
+	t.Cleanup(func() { _ = store.Close() })
+
+	err = store.WriteExcluded(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at) VALUES('hmac-key', 1, 0, 100, 100)`)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("WriteExcluded() error: %v", err)
+	}
+	if len(store.cache.metadata) != 0 {
+		t.Fatalf("excluded write reconciled cache metadata: %d tables", len(store.cache.metadata))
 	}
 }

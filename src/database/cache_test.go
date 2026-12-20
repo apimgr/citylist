@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -12,10 +13,10 @@ import (
 
 func TestCacheTablesIncludeEveryApplicationTable(t *testing.T) {
 	got := cacheTables()
-	if len(got) != 13 {
-		t.Fatalf("cache table count = %d, want 13: %v", len(got), got)
+	if len(got) != 11 {
+		t.Fatalf("cache table count = %d, want 11: %v", len(got), got)
 	}
-	for _, required := range []string{"owners", "api_tokens", "app_secrets", "health_write_probe", "security_reports", "project_pgp_key"} {
+	for _, required := range []string{"owners", "api_tokens", "health_write_probe", "security_reports", "security_thanks", "project_pgp_key"} {
 		found := false
 		for _, name := range got {
 			if name == required {
@@ -25,6 +26,13 @@ func TestCacheTablesIncludeEveryApplicationTable(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("cache table list is missing %q", required)
+		}
+	}
+	for _, excluded := range []string{"app_secrets", "audit_log", "rate_limits"} {
+		for _, name := range got {
+			if name == excluded {
+				t.Errorf("cache table list must exclude %q", excluded)
+			}
 		}
 	}
 }
@@ -58,6 +66,184 @@ func TestConfigureLocalCacheValidatesRemoteSettings(t *testing.T) {
 	}
 }
 
+func TestConfigureLocalCacheRemovesExcludedRowsAndMigratesSnapshotMetadata(t *testing.T) {
+	path := filepath.Join(projectTempDir(t), "legacy-cache.db")
+	legacy, err := OpenSQLite(path, DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.writeDB.ExecContext(context.Background(), `INSERT INTO app_secrets(name,value,updated_at) VALUES('cookie_signing_key','private-secret','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.writeDB.ExecContext(context.Background(), `INSERT INTO audit_log(category,action) VALUES('test','legacy')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.writeDB.ExecContext(context.Background(), `INSERT INTO rate_limits(key) VALUES('192.0.2.1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	legacyStamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := legacy.writeDB.ExecContext(context.Background(), `INSERT INTO citylist_cache_state(key,value) VALUES('last_sync',?)`, legacyStamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	remote := &Store{remote: true}
+	if err := remote.ConfigureLocalCache(path, time.Minute, time.Hour, true); err != nil {
+		t.Fatalf("configure migrated cache: %v", err)
+	}
+	t.Cleanup(func() { _ = remote.cache.store.Close() })
+	for _, excluded := range []string{"app_secrets", "audit_log", "rate_limits"} {
+		var count int
+		if err := remote.cache.store.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, excluded).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("excluded table %q remains in local cache", excluded)
+		}
+	}
+	var metadataRows int
+	if err := remote.cache.store.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM cache_meta`).Scan(&metadataRows); err != nil {
+		t.Fatal(err)
+	}
+	if metadataRows != len(cacheTables()) || !remote.cache.hasSnapshot() {
+		t.Fatalf("migrated cache metadata rows = %d, want %d complete snapshot rows", metadataRows, len(cacheTables()))
+	}
+	var secureDelete int
+	if err := remote.cache.store.writeDB.QueryRowContext(context.Background(), `PRAGMA secure_delete`).Scan(&secureDelete); err != nil || secureDelete != 1 {
+		t.Fatalf("cache secure_delete = %d, error = %v, want 1", secureDelete, err)
+	}
+}
+
+func TestCacheWatermarkRoundTripsDriverValues(t *testing.T) {
+	values := []any{int64(42), float64(3.5), "2026-01-01T00:00:00Z", []byte("binary-time"), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	for _, value := range values {
+		encoded, err := encodeCacheWatermark(value)
+		if err != nil {
+			t.Fatalf("encode %T watermark: %v", value, err)
+		}
+		decoded, err := decodeCacheWatermark(encoded)
+		if err != nil {
+			t.Fatalf("decode %T watermark: %v", value, err)
+		}
+		switch original := value.(type) {
+		case []byte:
+			if !bytes.Equal(decoded.([]byte), original) {
+				t.Errorf("decoded byte watermark = %q, want %q", decoded, original)
+			}
+		case time.Time:
+			if !decoded.(time.Time).Equal(original) {
+				t.Errorf("decoded time watermark = %v, want %v", decoded, original)
+			}
+		default:
+			if decoded != value {
+				t.Errorf("decoded %T watermark = %#v, want %#v", value, decoded, value)
+			}
+		}
+	}
+}
+
+func TestRemoteEmptinessCheckIncludesRemoteOnlyTables(t *testing.T) {
+	dir := projectTempDir(t)
+	remote, err := OpenSQLite(filepath.Join(dir, "remote-empty-check.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	if err := remote.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range schemaStatements {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE INDEX") {
+			continue
+		}
+		if _, err := remote.writeDB.ExecContext(context.Background(), prefixDatabaseSQL(statement)); err != nil {
+			t.Fatalf("create remote schema: %v", err)
+		}
+	}
+	remote.remote = true
+	if _, err := remote.writeDB.ExecContext(context.Background(), `INSERT INTO srv_app_secrets(name,value,updated_at) VALUES('cookie_signing_key','remote-only','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+
+	cacheStore, err := OpenSQLite(filepath.Join(dir, "empty-check-cache.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cacheStore.Close() }()
+	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	metadata := make(map[string]cacheTableMetadata, len(cacheTables()))
+	for _, table := range cacheTables() {
+		metadata[table] = cacheTableMetadata{syncedAt: now}
+	}
+	remote.cache = &localCache{store: cacheStore, maxAge: time.Hour, lastSync: now, metadata: metadata}
+
+	empty, err := remote.IsEmpty(context.Background())
+	if err != nil {
+		t.Fatalf("check remote database emptiness: %v", err)
+	}
+	if empty {
+		t.Fatal("remote-only app_secrets data was hidden by the local cache")
+	}
+}
+
+func TestRemoteHasColumnBypassesLocalCacheSchema(t *testing.T) {
+	dir := projectTempDir(t)
+	remote, err := OpenSQLite(filepath.Join(dir, "remote-column-check.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	if err := remote.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range schemaStatements {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE INDEX") {
+			continue
+		}
+		if _, err := remote.writeDB.ExecContext(context.Background(), prefixDatabaseSQL(statement)); err != nil {
+			t.Fatalf("create remote schema: %v", err)
+		}
+	}
+	if _, err := remote.writeDB.ExecContext(context.Background(), `ALTER TABLE srv_security_reports ADD COLUMN security_id TEXT`); err != nil {
+		t.Fatal(err)
+	}
+	remote.remote = true
+
+	cacheStore, err := OpenSQLite(filepath.Join(dir, "column-check-cache.db"), DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cacheStore.Close() }()
+	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	metadata := make(map[string]cacheTableMetadata, len(cacheTables()))
+	for _, table := range cacheTables() {
+		metadata[table] = cacheTableMetadata{syncedAt: now}
+	}
+	remote.cache = &localCache{store: cacheStore, maxAge: time.Hour, lastSync: now, metadata: metadata}
+
+	found, err := remote.HasColumn(context.Background(), "security_reports", "security_id")
+	if err != nil {
+		t.Fatalf("query remote column: %v", err)
+	}
+	if !found {
+		t.Fatal("remote-only security_id column was hidden by the local cache schema")
+	}
+}
+
 func TestLocalCacheStateAndAvailabilityHelpers(t *testing.T) {
 	dir := projectTempDir(t)
 	store, err := OpenSQLite(filepath.Join(dir, "cache-state.db"), DefaultPoolConfig())
@@ -71,12 +257,28 @@ func TestLocalCacheStateAndAvailabilityHelpers(t *testing.T) {
 	if _, err := store.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
-	cache := &localCache{store: store, maxAge: time.Hour, lastSync: now, offline: true}
+	metadata := make(map[string]cacheTableMetadata, len(cacheTables()))
+	for _, table := range cacheTables() {
+		metadata[table] = cacheTableMetadata{syncedAt: now}
+		if _, err := store.writeDB.ExecContext(context.Background(), `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?, '')`, table, now.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache := &localCache{store: store, maxAge: time.Hour, lastSync: now, metadata: metadata, offline: true}
 	owner := &Store{cache: cache}
 	if !cache.usable(now) || !cache.hasSnapshot() || !owner.UsingOfflineCache() {
 		t.Fatal("fresh synchronized offline cache should be usable")
 	}
+	ownerMetadata := cache.metadata["owners"]
+	cache.metadata["owners"] = cacheTableMetadata{syncedAt: now.Add(-2 * time.Hour)}
+	if cache.usable(now) {
+		t.Fatal("a cache with one table older than max_age should not be served while online")
+	}
+	cache.metadata["owners"] = ownerMetadata
 	cache.setDirty(true)
 	if cache.usable(now) || cache.hasSnapshot() || owner.UsingOfflineCache() {
 		t.Fatal("dirty cache should not be usable as an offline snapshot")
@@ -169,6 +371,9 @@ func TestRemoteWriteSurvivesCacheRowFailureAndInvalidatesAffectedRow(t *testing.
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO owners(id) VALUES('affected'),('unrelated')`); err != nil {
 		t.Fatal(err)
 	}
@@ -240,10 +445,21 @@ func TestOfflineCacheServesReadsAndRejectsWrites(t *testing.T) {
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO owners(id) VALUES('cached-owner')`); err != nil {
 		t.Fatal(err)
 	}
-	cache := &localCache{store: cacheStore, maxAge: time.Hour, offlineMode: true, lastSync: time.Now().UTC(), offline: true}
+	now := time.Now().UTC()
+	metadata := make(map[string]cacheTableMetadata, len(cacheTables()))
+	for _, table := range cacheTables() {
+		metadata[table] = cacheTableMetadata{syncedAt: now}
+		if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?, '')`, table, now.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache := &localCache{store: cacheStore, maxAge: time.Hour, offlineMode: true, lastSync: now, metadata: metadata, offline: true}
 	remote.cache = cache
 	if err := remote.Read(context.Background(), func(ctx context.Context, reader Reader) error {
 		var count int
@@ -284,6 +500,9 @@ func TestLocalCacheSyncIsAtomicAndRemoteWins(t *testing.T) {
 	if _, err := remote.writeDB.ExecContext(context.Background(), `INSERT INTO srv_owners(id) VALUES('remote-owner')`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := remote.writeDB.ExecContext(context.Background(), `INSERT INTO srv_security_reports(tracking_id,severity,component,body_enc,body_alg,token_hash,updated_at) VALUES('report-1','low','original',x'01','aes-256-gcm','hash-1','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
 	cacheStore, err := OpenSQLite(filepath.Join(dir, "cache.db"), DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -293,6 +512,9 @@ func TestLocalCacheSyncIsAtomicAndRemoteWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO owners(id) VALUES('stale-owner')`); err != nil {
@@ -314,6 +536,36 @@ func TestLocalCacheSyncIsAtomicAndRemoteWins(t *testing.T) {
 	}
 	if ownerCount != 0 {
 		t.Fatalf("stale cached owner count = %d, want 0", ownerCount)
+	}
+	var cachedComponent string
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT component FROM security_reports WHERE tracking_id='report-1'`).Scan(&cachedComponent); err != nil || cachedComponent != "original" {
+		t.Fatalf("initial cached report component = %q, error = %v", cachedComponent, err)
+	}
+	var metadataRows int
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM cache_meta`).Scan(&metadataRows); err != nil || metadataRows != len(cacheTables()) {
+		t.Fatalf("cache metadata rows = %d, error = %v, want %d", metadataRows, err, len(cacheTables()))
+	}
+	var encodedWatermark string
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT watermark FROM cache_meta WHERE table_name='security_reports'`).Scan(&encodedWatermark); err != nil || encodedWatermark == "" {
+		t.Fatalf("security report watermark = %q, error = %v", encodedWatermark, err)
+	}
+	if _, err := remote.writeDB.ExecContext(context.Background(), `UPDATE srv_security_reports SET component='updated',updated_at='2026-01-02T00:00:00Z' WHERE tracking_id='report-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.sync(context.Background(), remote); err != nil {
+		t.Fatalf("incremental cache sync: %v", err)
+	}
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT component FROM security_reports WHERE tracking_id='report-1'`).Scan(&cachedComponent); err != nil || cachedComponent != "updated" {
+		t.Fatalf("incrementally updated cached report component = %q, error = %v", cachedComponent, err)
+	}
+	if _, err := remote.writeDB.ExecContext(context.Background(), `DELETE FROM srv_security_reports WHERE tracking_id='report-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.sync(context.Background(), remote); err != nil {
+		t.Fatalf("cache sync after remote delete: %v", err)
+	}
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM security_reports WHERE tracking_id='report-1'`).Scan(&ownerCount); err != nil || ownerCount != 0 {
+		t.Fatalf("deleted report cache count = %d, error = %v", ownerCount, err)
 	}
 	if _, err := remote.writeDB.ExecContext(context.Background(), `DROP TABLE srv_project_pgp_key`); err != nil {
 		t.Fatal(err)

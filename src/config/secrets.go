@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -65,6 +66,9 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 	smtp := nestedMap(email, "smtp")
 	pages := nestedMap(server, "pages")
 	contactPage := nestedMap(pages, "contact")
+	ssl := nestedMap(server, "ssl")
+	letsEncrypt := nestedMap(ssl, "letsencrypt")
+	dnsCredentials := nestedMap(letsEncrypt, "dns_credentials")
 	metrics := nestedMap(server, "metrics")
 	metricsAuth := nestedMap(metrics, "auth")
 	metricsTokens := nestedMap(metricsAuth, "tokens")
@@ -165,14 +169,6 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 		values["data"] = secretData
 		legacyConfigHasSecrets = true
 	}
-	if value := stringValue(backup["encryption_password"]); value != "" {
-		cfg.Server.Backup.EncryptionPassword = value
-	} else if cfg.Server.Backup.EncryptionPassword != "" {
-		backup["encryption_password"] = cfg.Server.Backup.EncryptionPassword
-		server["backup"] = backup
-		values["server"] = server
-		legacyConfigHasSecrets = true
-	}
 	metricsTokenFields := []struct {
 		name  string
 		value *string
@@ -219,7 +215,12 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 		server["token"] = generatedToken
 	}
 	if !validToken(cfg.Server.Token, "adm_") {
-		return "", errors.New("server.token in secrets.yml must be an adm_ token with 32 base62 characters")
+		if !cfg.ServerTokenInvalid {
+			log.Printf("ERROR invalid server.token in secrets.yml; operator authentication is disabled")
+		}
+		cfg.ServerTokenInvalid = true
+	} else {
+		cfg.ServerTokenInvalid = false
 	}
 
 	generatedKey := false
@@ -239,6 +240,80 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 			return "", errors.New("server.security.encryption_key must be a base64-encoded 32-byte key with version 1")
 		}
 	}
+	dnsCredentialsNeedsEncryption := false
+	if cfg.Server.SSL.LetsEncrypt.DNSCredentials == nil {
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{}
+	}
+	for name, storedValue := range dnsCredentials {
+		stored := stringValue(storedValue)
+		if stored == "" {
+			continue
+		}
+		if strings.HasPrefix(stored, encryptedSecretPrefix) {
+			plain, err := decryptAtRest(stored, cfg.Server.Security.EncryptionKey)
+			if err != nil {
+				return "", fmt.Errorf("decrypt DNS credential %s: %w", name, err)
+			}
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = plain
+			continue
+		}
+		encrypted, err := encryptAtRest(stored, cfg.Server.Security.EncryptionKey)
+		if err != nil {
+			return "", fmt.Errorf("encrypt DNS credential %s at rest: %w", name, err)
+		}
+		dnsCredentials[name] = encrypted
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = stored
+		dnsCredentialsNeedsEncryption = true
+	}
+	for name, plain := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
+		if plain == "" {
+			continue
+		}
+		stored := stringValue(dnsCredentials[name])
+		if strings.HasPrefix(stored, encryptedSecretPrefix) {
+			continue
+		}
+		if strings.HasPrefix(plain, encryptedSecretPrefix) {
+			decrypted, err := decryptAtRest(plain, cfg.Server.Security.EncryptionKey)
+			if err != nil {
+				return "", fmt.Errorf("decrypt DNS credential %s: %w", name, err)
+			}
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = decrypted
+			dnsCredentials[name] = plain
+			continue
+		}
+		encrypted, err := encryptAtRest(plain, cfg.Server.Security.EncryptionKey)
+		if err != nil {
+			return "", fmt.Errorf("encrypt DNS credential %s at rest: %w", name, err)
+		}
+		dnsCredentials[name] = encrypted
+		dnsCredentialsNeedsEncryption = true
+	}
+	cfg.Server.Backup.PasswordUnreadable = false
+	backupPasswordStorage := stringValue(backup["encryption_password"])
+	if backupPasswordStorage == "" {
+		backupPasswordStorage = cfg.Server.Backup.EncryptionPassword
+	}
+	backupPasswordNeedsEncryption := false
+	if strings.HasPrefix(backupPasswordStorage, encryptedSecretPrefix) {
+		password, err := decryptAtRest(backupPasswordStorage, cfg.Server.Security.EncryptionKey)
+		if err != nil {
+			cfg.Server.Backup.EncryptionPassword = ""
+			cfg.Server.Backup.PasswordUnreadable = true
+		} else {
+			cfg.Server.Backup.EncryptionPassword = password
+		}
+	} else if backupPasswordStorage != "" {
+		cfg.Server.Backup.EncryptionPassword = backupPasswordStorage
+		encrypted, err := encryptAtRest(backupPasswordStorage, cfg.Server.Security.EncryptionKey)
+		if err != nil {
+			return "", fmt.Errorf("encrypt backup password at rest: %w", err)
+		}
+		backup["encryption_password"] = encrypted
+		backupPasswordNeedsEncryption = true
+	} else {
+		cfg.Server.Backup.EncryptionPassword = ""
+	}
 
 	if generatedToken != "" {
 		cfg.GeneratedSecrets = append(cfg.GeneratedSecrets, "server.token")
@@ -251,13 +326,13 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 			cfg.GeneratedSecrets = append(cfg.GeneratedSecrets, "server.metrics.auth.tokens."+name)
 		}
 	}
-	if generatedToken != "" || generatedKey || generatedMetricsTokens || generatedWebhookSecrets || legacyConfigHasSecrets {
+	if generatedToken != "" || generatedKey || generatedMetricsTokens || generatedWebhookSecrets || legacyConfigHasSecrets || backupPasswordNeedsEncryption || dnsCredentialsNeedsEncryption {
 		server["database"] = database
-		if cfg.Server.Backup.EncryptionPassword != "" {
-			backup["encryption_password"] = cfg.Server.Backup.EncryptionPassword
-		}
 		server["backup"] = backup
 		server["security"] = security
+		letsEncrypt["dns_credentials"] = dnsCredentials
+		ssl["letsencrypt"] = letsEncrypt
+		server["ssl"] = ssl
 		smtp["password"] = cfg.Server.Notifications.Email.SMTP.Password
 		email["smtp"] = smtp
 		notifications["email"] = email
@@ -359,12 +434,75 @@ func validToken(token, prefix string) bool {
 	return true
 }
 
+// ValidOperatorToken reports whether token uses the required server-token format.
+func ValidOperatorToken(token string) bool {
+	return validToken(token, "adm_")
+}
+
 func writeSecretsAtomically(path string, values map[string]interface{}) error {
 	data, err := yaml.Marshal(values)
 	if err != nil {
 		return err
 	}
 	return writePrivateFileAtomically(path, data)
+}
+
+// PreserveRestoreSecrets keeps the target installation's operator token and
+// backup password after restoring a sanitized secrets.yml backup.
+func PreserveRestoreSecrets(configPath, operatorToken, backupPassword string) (string, bool, error) {
+	path := filepath.Join(filepath.Dir(configPath), "secrets.yml")
+	values := map[string]interface{}{}
+	if _, err := os.Lstat(path); err == nil {
+		if err := securePrivateFile(path); err != nil {
+			return "", false, err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", false, err
+	}
+	if err == nil {
+		if err := yaml.Unmarshal(data, &values); err != nil {
+			return "", false, fmt.Errorf("parse restored secrets.yml: %w", err)
+		}
+	}
+	if values == nil {
+		values = map[string]interface{}{}
+	}
+	server := nestedMap(values, "server")
+	token := operatorToken
+	generated := false
+	if token == "" {
+		token, err = randomToken("adm_")
+		if err != nil {
+			return "", false, fmt.Errorf("generate operator token after restore: %w", err)
+		}
+		generated = true
+	}
+	if !validToken(token, "adm_") {
+		return "", false, errors.New("operator token to preserve after restore is invalid")
+	}
+	server["token"] = token
+	backup := nestedMap(server, "backup")
+	if backupPassword == "" {
+		backup["encryption_password"] = ""
+	} else {
+		security := nestedMap(server, "security")
+		encryptedPassword, err := encryptAtRest(backupPassword, stringValue(security["encryption_key"]))
+		if err != nil {
+			return "", false, fmt.Errorf("encrypt preserved backup password: %w", err)
+		}
+		backup["encryption_password"] = encryptedPassword
+		server["security"] = security
+	}
+	server["backup"] = backup
+	values["server"] = server
+	if err := writeSecretsAtomically(path, values); err != nil {
+		return "", false, fmt.Errorf("preserve protected values in restored secrets.yml: %w", err)
+	}
+	return token, generated, nil
 }
 
 // ReplaceEncryptionKey persists a generated AES-256 key in secrets.yml atomically.

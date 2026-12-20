@@ -3,12 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,6 +89,35 @@ func TestTLSListenerSelection(t *testing.T) {
 	if !tlsConfigured("8080,8443", false) || !tlsConfigured("443", false) || !tlsConfigured("8080", true) || tlsConfigured("8080", false) {
 		t.Fatal("tlsConfigured() did not follow single, dual, and override port modes")
 	}
+}
+
+func TestTLSListenerNegotiatesHybridAndClassicGroups(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client := func(groups []tls.CurveID) *http.Client {
+		transport := &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+			CurvePreferences:   groups,
+		}}
+		return &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	}
+	hybridResponse, err := client([]tls.CurveID{tls.X25519MLKEM768, tls.X25519}).Get(server.URL)
+	if err != nil {
+		t.Fatalf("connect with hybrid group: %v", err)
+	}
+	_ = hybridResponse.Body.Close()
+	if hybridResponse.TLS == nil || hybridResponse.TLS.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("hybrid key exchange = %v, want X25519MLKEM768", hybridResponse.TLS)
+	}
+	classicResponse, err := client([]tls.CurveID{tls.X25519}).Get(server.URL)
+	if err != nil {
+		t.Fatalf("connect with classical group: %v", err)
+	}
+	_ = classicResponse.Body.Close()
 }
 
 func TestMaintenanceMiddlewareKeepsReadsAndHealthAvailable(t *testing.T) {
@@ -179,7 +210,7 @@ func TestErrorPageUsesSharedPageChrome(t *testing.T) {
 	body := rec.Body.String()
 	for _, required := range []string{
 		`href="#main-content"`, `href="#navigation"`, `id="navigation"`, `class="page-title"`,
-		`class="section-card"`, `class="footer"`, `class="theme-toggle-form"`,
+		`class="section-card"`, `class="site-footer"`, `class="theme-toggle-form"`,
 		`class="cookie-banner`, `Skip to main content`, `Skip to navigation`,
 	} {
 		if !strings.Contains(body, required) {
@@ -258,12 +289,12 @@ func TestRegisteredHTMLPagesUseSharedAccessibleHeader(t *testing.T) {
 			secondSkip := strings.Index(body, `href="#navigation"`)
 			banner := strings.Index(body, `class="site-banner`)
 			checkbox := strings.Index(body, `id="nav-toggle"`)
-			header := strings.Index(body, `<header class="header">`)
+			header := strings.Index(body, `<header class="site-header">`)
 			if firstSkip < 0 || secondSkip <= firstSkip || checkbox <= secondSkip || header <= checkbox || banner >= 0 && banner <= secondSkip {
 				t.Fatalf("page does not place both skip links before banners and header: %s", body[:min(len(body), 1400)])
 			}
 			if !strings.Contains(body, `id="navigation" class="nav-links"`) || !strings.Contains(body, `class="nav-toggle"`) ||
-				!strings.Contains(body, `class="header-actions"`) || !strings.Contains(body, `class="nav-panel"`) {
+				!strings.Contains(body, `class="site-header-actions"`) || !strings.Contains(body, `class="nav-panel"`) {
 				t.Fatalf("page is missing shared navigation markup")
 			}
 		})
@@ -290,7 +321,7 @@ func TestAllRequiredHTTPErrorStatusesRenderThemedPages(t *testing.T) {
 				t.Fatalf("error response = %d, want %d", rec.Code, status)
 			}
 			body := rec.Body.String()
-			if !strings.Contains(body, "class=\"page-title\"") || !strings.Contains(body, "class=\"footer\"") {
+			if !strings.Contains(body, "class=\"page-title\"") || !strings.Contains(body, "class=\"site-footer\"") {
 				t.Fatal("error response is missing shared themed page chrome")
 			}
 			if strings.Contains(body, "sensitive-stack-trace") {
@@ -337,6 +368,15 @@ func TestDirectHTMLPageGetsBuildCacheHeaders(t *testing.T) {
 	if got := rec.Header().Get("ETag"); got != `"`+AssetStamp()+`"` {
 		t.Errorf("about page ETag = %q", got)
 	}
+	if got := rec.Header().Get("X-Build"); got != AssetStamp() {
+		t.Errorf("about page X-Build = %q, want %q", got, AssetStamp())
+	}
+	if !strings.Contains(rec.Body.String(), `data-build-stamp="`+AssetStamp()+`"`) {
+		t.Error("about page did not expose its rendered build stamp")
+	}
+	if rec.Header().Get("X-Offline-Cache") != "public" || rec.Header().Get("X-Offline-Variant") == "" {
+		t.Errorf("public about page offline headers = cache %q variant %q", rec.Header().Get("X-Offline-Cache"), rec.Header().Get("X-Offline-Variant"))
+	}
 	found := false
 	for _, cookie := range rec.Result().Cookies() {
 		if cookie.Name == "citylist_build" && cookie.Value == AssetStamp() && cookie.Secure && cookie.SameSite == http.SameSiteLaxMode {
@@ -345,6 +385,14 @@ func TestDirectHTMLPageGetsBuildCacheHeaders(t *testing.T) {
 	}
 	if !found {
 		t.Error("about page did not set the build-stamp cookie")
+	}
+	api := doRequest(t, testServer(t), http.MethodGet, "/api/v1/cities/search?q=London", nil)
+	if got := api.Header().Get("X-Build"); got != AssetStamp() {
+		t.Errorf("API X-Build = %q, want %q", got, AssetStamp())
+	}
+	private := doRequest(t, testServer(t), http.MethodGet, "/server/preferences/tokens", nil)
+	if private.Header().Get("X-Offline-Cache") != "" {
+		t.Error("token page was marked for public offline caching")
 	}
 }
 
@@ -395,8 +443,12 @@ func TestGraphQLExplorerProvidesNoJavaScriptQueryPath(t *testing.T) {
 		t.Errorf("GET GraphQL mutation = %d %q, want a non-executed GraphQL error", mutation.Code, mutation.Body.String())
 	}
 	usage := doRequest(t, s, http.MethodGet, "/api/v1/server/graphql", nil)
-	if usage.Code != http.StatusOK || !strings.Contains(usage.Body.String(), "query parameter") {
-		t.Errorf("GET GraphQL usage = %d %q", usage.Code, usage.Body.String())
+	if usage.Code != http.StatusUnprocessableEntity || usage.Header().Get("Content-Type") != "application/graphql-response+json" || usage.Body.String() != "{\"errors\":[{\"message\":\"Missing required query parameter: query\"}]}\n" {
+		t.Errorf("GET GraphQL missing query = %d %q %q", usage.Code, usage.Header().Get("Content-Type"), usage.Body.String())
+	}
+	aliasUsage := doRequest(t, s, http.MethodGet, "/api/graphql", nil)
+	if aliasUsage.Code != http.StatusUnprocessableEntity || aliasUsage.Header().Get("Content-Type") != "application/graphql-response+json" || aliasUsage.Body.String() != usage.Body.String() {
+		t.Errorf("GET GraphQL alias missing query = %d %q %q", aliasUsage.Code, aliasUsage.Header().Get("Content-Type"), aliasUsage.Body.String())
 	}
 	invalid := doRequest(t, s, http.MethodGet, "/api/v1/server/graphql?unknown=value", nil)
 	if invalid.Code != http.StatusBadRequest {
@@ -414,9 +466,11 @@ func TestCommonCSSIsRenderedFromTheGoThemePalette(t *testing.T) {
 		theme.ThemePaletteDark.Background,
 		theme.ThemePaletteDark.Foreground,
 		theme.ThemePaletteDark.Muted,
+		theme.ThemePaletteDark.OnError,
 		theme.ThemePaletteLight.Background,
 		theme.ThemePaletteLight.Foreground,
 		theme.ThemePaletteLight.Muted,
+		theme.ThemePaletteLight.OnError,
 	} {
 		if !strings.Contains(response.Body.String(), color) {
 			t.Errorf("common.css is missing palette color %s", color)
@@ -425,9 +479,42 @@ func TestCommonCSSIsRenderedFromTheGoThemePalette(t *testing.T) {
 	if strings.Contains(response.Body.String(), "__CITYLIST_") {
 		t.Error("common.css response contains unresolved palette placeholders")
 	}
+	for _, token := range []string{"--color-error-text: #ff8080;", "--color-error-text: #d1242f;"} {
+		if !strings.Contains(response.Body.String(), token) {
+			t.Errorf("common.css is missing error contrast token %q", token)
+		}
+	}
 	head := doRequest(t, s, http.MethodHead, "/static/css/common.css?v="+AssetStamp(), nil)
 	if head.Code != http.StatusOK || head.Body.Len() != 0 {
 		t.Errorf("HEAD common.css = %d with %d body bytes", head.Code, head.Body.Len())
+	}
+}
+
+func TestGeneratedThemeStylesheetsHaveIndependentContentETags(t *testing.T) {
+	s := testServer(t)
+	for _, path := range []string{"/static/css/swagger-theme.css", "/static/css/graphql-theme.css"} {
+		response := doRequest(t, s, http.MethodGet, path, nil)
+		if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/css") {
+			t.Fatalf("GET %s = %d %q", path, response.Code, response.Header().Get("Content-Type"))
+		}
+		etag := response.Header().Get("ETag")
+		if etag == "" || !strings.Contains(response.Body.String(), "{") {
+			t.Errorf("GET %s missing generated CSS or ETag", path)
+		}
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("If-None-Match", etag)
+		recorded := httptest.NewRecorder()
+		s.router.ServeHTTP(recorded, request)
+		if recorded.Code != http.StatusNotModified {
+			t.Errorf("conditional GET %s = %d, want 304", path, recorded.Code)
+		}
+	}
+	if response := doRequest(t, s, http.MethodGet, "/static/css/runtime.css", nil); response.Code != http.StatusNotFound {
+		t.Fatalf("default runtime.css = %d, want omitted", response.Code)
+	}
+	common := doRequest(t, s, http.MethodGet, "/static/css/common.css", nil)
+	if strings.Contains(common.Body.String(), "#swagger-ui") || strings.Contains(common.Body.String(), "#graphiql") {
+		t.Error("common.css contains page-specific generated themes")
 	}
 }
 
@@ -488,7 +575,7 @@ func TestHealthzHTMLUsesTheDedicatedStatusPage(t *testing.T) {
 		t.Fatalf("GET /server/healthz HTML = %d, want 200", recorder.Code)
 	}
 	for _, expected := range []string{
-		`<h1>citylist</h1>`, `class="status-banner status-ok"`,
+		`class="page-title">citylist</h1>`, `class="status-banner status-ok"`,
 		`Version and runtime`, `aria-labelledby="health-features-title"`,
 		`aria-labelledby="health-checks-title"`, `City data`, `Total requests`,
 	} {
@@ -894,14 +981,14 @@ func TestPreferencesCSRFAndLanguageSelection(t *testing.T) {
 		t.Fatal("preferences page did not issue a matching CSRF cookie and form token")
 	}
 	csrfSecret, err := s.projectSecret(context.Background(), "csrf_token_secret")
-	if err != nil || !verifyCSRFToken(csrfSecret, csrf.Value) {
+	if err != nil || !verifyCSRFToken(csrfSecret, "", csrf.Value) {
 		t.Fatalf("CSRF token signature is invalid: %v", err)
 	}
 	mutatedToken := "A" + csrf.Value[1:]
 	if strings.HasPrefix(csrf.Value, "A") {
 		mutatedToken = "B" + csrf.Value[1:]
 	}
-	if verifyCSRFToken(csrfSecret, mutatedToken) {
+	if verifyCSRFToken(csrfSecret, "", mutatedToken) {
 		t.Fatal("CSRF token accepted a modified signature")
 	}
 	missing := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("lang=fr"))
@@ -967,6 +1054,42 @@ func TestAuthCheck(t *testing.T) {
 				t.Fatal("auth check response exposed the bearer token")
 			}
 		})
+	}
+}
+
+func TestMalformedOperatorTokenFailsClosedAndDegradesHealth(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Token = "adm_not-a-valid-token"
+	s := testServerWithConfig(t, cfg)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
+	request.Header.Set("Authorization", "Bearer "+cfg.Server.Token)
+	response := httptest.NewRecorder()
+	s.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), cfg.Server.Token) {
+		t.Fatalf("malformed operator authentication = %d: %s", response.Code, response.Body.String())
+	}
+
+	healthRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	healthResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(healthResponse, healthRequest)
+	var health struct {
+		Status          string   `json:"status"`
+		DegradedReasons []string `json:"degraded_reasons"`
+	}
+	if err := json.Unmarshal(healthResponse.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode degraded health: %v", err)
+	}
+	if health.Status != "degraded" || !slices.Contains(health.DegradedReasons, "server_token_invalid") {
+		t.Fatalf("malformed token health = status %q, reasons %v", health.Status, health.DegradedReasons)
+	}
+}
+
+func TestHealthDegradedReasonsPreserveSimultaneousCauses(t *testing.T) {
+	reasons := appendHealthDegradedReason([]string{"config_migration_failed"}, "server_token_invalid")
+	reasons = appendHealthDegradedReason(reasons, "server_token_invalid")
+	want := []string{"config_migration_failed", "server_token_invalid"}
+	if len(reasons) != len(want) || !slices.Equal(reasons, want) {
+		t.Fatalf("degraded reasons = %v, want %v", reasons, want)
 	}
 }
 
@@ -1531,7 +1654,7 @@ func TestHandleServiceWorker(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	for _, required := range []string{"components.css", "public.css", "citylist-offline-strings", "offline-strings.json", "strings.reload"} {
+	for _, required := range []string{"components.css", "public.css", "citylist-offline-strings", "offline-strings.json", "strings.reload", "X-Offline-Cache", "__citylist_theme", "__citylist_lang", "__citylist_consent", "NAV_TIMEOUT_MS", "status: 503", "status: 504"} {
 		if !strings.Contains(rec.Body.String(), required) {
 			t.Errorf("service worker is missing %q", required)
 		}
@@ -1610,6 +1733,10 @@ func TestAccentStylesheetAndContrast(t *testing.T) {
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "text/css; charset=utf-8" || !strings.Contains(response.Body.String(), "--color-primary:") {
 		t.Fatalf("accent route response = %d %q %q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
+	runtimeCSS := doRequest(t, s, http.MethodGet, "/static/css/runtime.css", nil)
+	if runtimeCSS.Code != http.StatusOK || !strings.Contains(runtimeCSS.Body.String(), "--color-primary:") {
+		t.Fatalf("runtime accent stylesheet response = %d %q", runtimeCSS.Code, runtimeCSS.Body.String())
+	}
 	withoutAccent := testServer(t)
 	if response := doRequest(t, withoutAccent, http.MethodGet, "/static/css/accent.css", nil); response.Code != http.StatusNotFound {
 		t.Fatalf("accent route without configured color = %d, want 404", response.Code)
@@ -1650,6 +1777,20 @@ func TestSitemapListsOnlyRegisteredPublicPagesAllowedByRobots(t *testing.T) {
 	}
 }
 
+func TestSitemapHonorsConfiguredLimitAndImageInclusion(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.SEO.Sitemap.MaxURLs = 1
+	cfg.Server.SEO.Sitemap.IncludeImages = true
+	s := testServerWithConfig(t, cfg)
+	rec := doRequest(t, s, http.MethodGet, "/sitemap.xml", nil)
+	if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), "<url>") != 1 {
+		t.Fatalf("sitemap did not honor max_urls=1: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\"") || !strings.Contains(rec.Body.String(), "<image:loc>") {
+		t.Fatalf("sitemap did not include configured image URLs: %s", rec.Body.String())
+	}
+}
+
 func TestSyndicationFeedsAreValidAndConditionallyCached(t *testing.T) {
 	s := testServer(t)
 	for _, route := range []struct {
@@ -1673,6 +1814,18 @@ func TestSyndicationFeedsAreValidAndConditionallyCached(t *testing.T) {
 				t.Fatalf("conditional feed response = %d with %d body bytes", conditional.Code, conditional.Body.Len())
 			}
 		})
+	}
+}
+
+func TestSyndicationFeedsUseConfiguredTitle(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.SEO.Feed.Title = "Configured feed title"
+	s := testServerWithConfig(t, cfg)
+	for _, route := range []string{"/feed.xml", "/rss.xml"} {
+		rec := doRequest(t, s, http.MethodGet, route, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Configured feed title</title>") {
+			t.Errorf("%s title = status %d, body %s", route, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -1754,6 +1907,7 @@ func TestHandleOpenAPI(t *testing.T) {
 	for _, expected := range []string{
 		`class="page-title"`, `id="swagger-ui"`,
 		`data-openapi-url="/api/v1/server/swagger"`,
+		`data-expand-label="Expand operation"`, `data-collapse-label="Collapse operation"`,
 		`/static/vendor/swagger-ui/swagger-ui.css`,
 		`/static/vendor/swagger-ui/swagger-ui-bundle.js`,
 		`/static/vendor/swagger-ui/swagger-ui-standalone-preset.js`,
@@ -1817,6 +1971,19 @@ func TestHandleOpenAPISpec(t *testing.T) {
 			parameters := getOperation["parameters"].([]interface{})
 			if len(parameters) != 3 {
 				t.Errorf("OpenAPI GET %s has %d parameters, want query, variables, operationName", route, len(parameters))
+			}
+			for _, rawParameter := range parameters {
+				parameter := rawParameter.(map[string]interface{})
+				if parameter["name"] == "query" && parameter["required"] != true {
+					t.Errorf("OpenAPI GET %s does not mark query as required", route)
+				}
+			}
+			responses := getOperation["responses"].(map[string]interface{})
+			unprocessable, ok := responses["422"].(map[string]interface{})
+			if !ok {
+				t.Errorf("OpenAPI GET %s is missing the 422 missing-query response", route)
+			} else if _, ok := unprocessable["content"].(map[string]interface{})["application/graphql-response+json"]; !ok {
+				t.Errorf("OpenAPI GET %s is missing the GraphQL response media type", route)
 			}
 		}
 	}
