@@ -102,7 +102,7 @@ The `citylist` server binary provides operator-only maintenance commands separat
 
 | Command | Effect |
 |---|---|
-| `citylist --maintenance token list` | List owner and linked token prefixes, metadata, and status. Raw tokens and token hashes are not shown. |
+| `citylist --maintenance token list` | List owner and linked token prefixes, scope, metadata, and status. Raw tokens and token hashes are not shown. |
 | `citylist --maintenance token revoke PREFIX` | Revoke one linked token, or revoke the primary token and all linked tokens for that owner. Type the exact prefix when prompted. |
 | `citylist --maintenance token revoke PREFIX --yes` | Run the same revocation without the typed confirmation; intended for scripts. |
 | `citylist --maintenance secret rotate installation_secret` | Rotate the installation HMAC root and re-encrypt the project PGP private key. Requires operator authorization and typed confirmation. |

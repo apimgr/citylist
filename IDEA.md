@@ -145,6 +145,7 @@ The following routes are part of Citylist's user-facing product. `{api_version}`
 | POST | `/api/{api_version}/server/mcp`, `/api/mcp`, `/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
 | GET, HEAD | `/locales/{lang}.json`, `/static/*` | Public | Embedded locale catalog and static web assets. |
 | GET | `/api/{api_version}` | Public | API description and endpoint discovery. The trailing-slash form redirects to this canonical route. |
+| GET | `/api/{api_version}/homepage` | Public | Localized canonical homepage data, rendered by `/`. |
 | GET | `/api/{api_version}/cities` | Public | Paginated city list (`page`, `limit`). |
 | GET | `/api/{api_version}/cities/search` | Public | Search by `q`, optional country code and limit. |
 | GET | `/api/{api_version}/cities/{id}` | Public | Look up a GeoNames city ID. |
@@ -178,6 +179,28 @@ The following routes are part of Citylist's user-facing product. `{api_version}`
 | GET | `/healthz` | Public, optional | Root health alias when enabled by server configuration. |
 
 The API preferences and sync endpoints act only on guest browser preference cookies. Sync exports theme, language, and valid `citylist_pref_*` values, excluding consent, CCPA, build, CSRF, and credential cookies. Owner-token API routes ignore cookies and require explicit Bearer authentication. No route creates or mutates city or ZIP records.
+
+### Homepage
+
+- `title`: World Cities Database
+- `description`: Access comprehensive city data from around the world. Search, filter, and discover cities with powerful geolocation capabilities.
+- `actions`:
+  - `search`: Start searching → `/search` (primary)
+  - `api_docs`: View API documentation → `/server/docs/swagger`
+- `stats`:
+  - `cities`: Cities — the current embedded city count
+  - `countries`: Countries — the current distinct country count
+- `sections`, in order:
+  - `features`: Powerful features — Everything you need to work with city data
+    - `smart_search`: Smart search — Search cities by name with instant results. → `/search`
+    - `geolocation`: Geolocation — Find the nearest city to any coordinates. → `/coordinates`
+    - `rest_api`: REST API — A read-only REST API with JSON responses. → `/server/docs/swagger`
+  - `quick_start`: Quick start — Try the API with these examples
+    - `search_cities`: `bash`: `curl "{api_base}/cities/search?q=London"`
+    - `find_nearest_city`: `bash`: `curl "{api_base}/cities/coordinates?latitude=51.5074&longitude=-0.1278"`
+    - `cities_by_country`: `bash`: `curl "{api_base}/cities/country/US"`
+
+The homepage has no badge or lead component. Command examples substitute the server's configured API base URL. The page and `GET /api/{api_version}/homepage` use this same content, localized per the homepage data contract in AI.md.
 
 ### UI components
 

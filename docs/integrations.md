@@ -17,7 +17,7 @@ Public API responses are CORS-enabled according to `server.cors.allowed_origins`
 
 ## MCP clients
 
-The MCP Streamable HTTP endpoint is `POST /api/v1/server/mcp`. The `/api/mcp` and `/mcp` paths are aliases. Use protocol revision `2026-07-28` and send a valid `Authorization: Bearer …` token on every request. Issue a primary token at `POST /api/v1/server/preferences/tokens/primary`, then create one linked token per MCP client at `/server/preferences/tokens`; linked tokens can be revoked independently. Cookies are ignored by MCP.
+The MCP Streamable HTTP endpoint is `POST /api/v1/server/mcp`. The `/api/mcp` and `/mcp` paths are aliases. Use protocol revision `2026-07-28` and send a valid `Authorization: Bearer …` token on every request. Issue a primary token at `POST /api/v1/server/preferences/tokens/primary`, then create one linked token per MCP client at `/server/preferences/tokens`; linked tokens can be revoked independently. A `read` token may call only tools whose MCP annotation sets `readOnlyHint`; `read-write` and `global` tokens may call all tools. A denied tool call returns `403` with `WWW-Authenticate: Bearer error="insufficient_scope"`. Cookies are ignored by MCP.
 
 Configure the MCP client to use the server's origin and provide the protocol headers required by the current transport. The live `/server/help/mcp` page lists the endpoint details, tools, and example connection configuration. Do not put the operator token in an MCP client configuration.
 
