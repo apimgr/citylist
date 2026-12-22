@@ -4,20 +4,30 @@
 
 ## CRITICAL - NEVER DO
 
-- Never perform privileged operations without the prescribed escalation boundary and checks.
-- Never assume one init system or distribution; do not run service lifecycle operations on the host during tests.
-- Never leave system service definitions or support flows inconsistent with the runtime binary.
+- Never perform privileged actions without the specified caller detection,
+  authorization, confirmation, and escalation boundaries.
+- Never assume a single OS, distribution, service manager, or privilege tool.
+- Never execute service lifecycle actions against the host during tests.
+- Never install or generate a service definition that omits least privilege,
+  safe paths, correct binary identity, or required signal behavior.
 
 ## CRITICAL - ALWAYS DO
 
-- Implement privilege escalation and service installation/operation exactly as specified.
-- Support the required service managers and preserve least privilege.
-- Test service lifecycle behavior in the prescribed isolated OS environment.
-- Keep service documentation current with shipped units, scripts, and commands.
+- Follow each OS's exact escalation detection and command rules. A user-level
+  service remains the default where specified; system-level operations require
+  the prescribed privileges.
+- Implement service install, uninstall, disable, status, help, and update
+  integration consistently with the binary's command and exit-code contracts.
+- Provide the required platform service templates and preserve their
+  ownership, permissions, restart, shutdown, and logging behavior.
+- Test service lifecycle behavior only in the specified isolated OS
+  environment. Keep scripts and operator documentation synchronized with
+  shipped templates and commands.
 
 ## Key rules
 
-- PART 23 governs privilege escalation and service integration.
-- PART 24 governs service support and platform-specific behavior.
+- PART 23 governs privilege escalation, service identity, and installation,
+  removal, and disable operations.
+- PART 24 governs built-in service support and platform-specific templates.
 
 For complete details, see AI.md PART 23, 24.

@@ -4,21 +4,32 @@
 
 ## CRITICAL - NEVER DO
 
-- Never add Makefile targets beyond `build`, `test`, `release`, `docker`, `clean`, and `help`.
-- Never publish, tag, or push artifacts from local Makefile targets.
-- Never run Go build/test tools on the host or route CI through `make`.
-- Never add an `all` target or make it the default.
+- Never add targets beyond `build`, `test`, `release`, `docker`, `clean`, and
+  `help`; never add `all` or change the default away from `help`.
+- Never run Go tools on the host, publish from local targets, or make CI invoke
+  Makefile targets as its build/test contract.
+- Never write builds, caches, tests, or runtime artifacts into the checkout or
+  copy/symlink binaries outside the explicitly allowed release/test flows.
+- Never substitute guessed project variables, target names, or release files.
 
 ## CRITICAL - ALWAYS DO
 
-- Make `help` the default target and document all six required targets.
-- Build all eight platforms; separate debug builds from optimized release artifacts.
-- Make `test` run lint, vulnerability checks, unit tests/coverage, and required binary checks.
-- Use `release.txt` and version precedence only as specified; do not invent an official site.
+- Document all six targets in `help`; use absolute project paths and Docker
+  for all local Go toolchain operations.
+- Build debug and release artifacts for all eight required platform targets
+  with the specified names, flags, and metadata. Keep outputs under the
+  project-scoped temp root in `go/bin/` and `go/release/`.
+- Make `test` run the prescribed gates, vulnerability checks, unit/coverage
+  suite, and basic binary checks. Follow the exact sequence and fail on errors.
+- Keep version precedence, optional site file, Docker build behavior, release
+  metadata, and cleanup rules as specified by PART 25.
+- Keep Makefile commands and documentation synchronized; CI uses explicit
+  equivalent commands with required environment variables.
 
 ## Key rules
 
-- Local builds write to `binaries/` and `releases/`; those are ignored build outputs.
-- The Docker target builds locally and never pushes. CI owns publishing.
+- PART 25 defines the target set, version inputs, build matrix, toolchain,
+  output locations, release artifacts, and test gate.
+- `make docker` builds locally and never pushes; publishing belongs to CI.
 
 For complete details, see AI.md PART 25.

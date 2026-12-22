@@ -14,6 +14,7 @@ license: MIT
 binary: citylist
 client_binary: citylist-cli
 api_version: v1
+uses_geolocation: true
 owner_token: citylist_owner_token_lgqdhqtw
 
 ## Business logic
@@ -209,3 +210,10 @@ Citylist has no project-specific reusable component blocks. Browser pages compos
 | Name | Block and elements | Variants | States |
 |------|-------------------|----------|--------|
 | No project-specific component | Shared component catalog only | As defined by `AI.md` | As defined by `AI.md` |
+
+### JavaScript features
+
+| File | Page/component | User action | Why HTML and CSS cannot do it |
+|------|---------------|-------------|-------------------------------|
+| `static/js/pages/search.js` | `/search` | Submit a city or ZIP search and replace the results in place. | Updating the result list from the API without navigating requires a user-triggered fetch and DOM update. |
+| `static/js/pages/coordinates.js` | `/coordinates` | Submit coordinates or request device location, then replace nearby-city results in place. | Updating the result list from the API without navigating requires a user-triggered fetch and DOM update; device coordinates require the browser Geolocation API. |

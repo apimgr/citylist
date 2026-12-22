@@ -4,22 +4,32 @@
 
 ## CRITICAL - NEVER DO
 
-- Never invent or alter license, attribution, project identity, or product behavior.
-- Never place runtime data, secrets, or generated artifacts among project source files.
-- Never guess platform-specific paths or persist state outside the prescribed user/system directories.
+- Never alter the required project license, attribution, identity, or product
+  scope by assumption.
+- Never put runtime state, secrets, caches, test output, or build artifacts in
+  the checkout.
+- Never guess identity variables or platform paths. Resolve project variables
+  from IDEA.md first, then repository remote, then path.
+- Never embed security databases or other mutable external data in the binary.
 
 ## CRITICAL - ALWAYS DO
 
-- Preserve the project license and required attribution in source and distributed artifacts.
-- Keep the repository layout, required files, and naming aligned with PART 3.
-- Resolve config, data, cache, state, and log paths using PART 4 conventions.
-- Keep runtime, test, build output, and caches outside the checkout under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; use its `runs/` subdirectory for disposable runs.
-- Keep local build output in `go/bin/` and `go/release/` under the project temp root.
+- Keep the project profile, directory structure, required files, naming,
+  `.gitignore`, and `.dockerignore` aligned with PART 3.
+- Preserve MIT project licensing and required third-party attribution in
+  LICENSE.md and distributed artifacts.
+- Resolve config, data, cache, state, log, and privileged paths using PART 4;
+  use private permissions for sensitive per-user state.
+- Put runtime/test/build output under the project-scoped OS temp root, with
+  disposable run artifacts under `runs/`.
+- Keep embedded templates/static assets in the prescribed source layout and
+  keep data provenance and licensing documented.
 
 ## Key rules
 
-- Required structure and optional files are specified by the project profile and PART 3 inventory.
-- Use platform-native directories and private permissions for sensitive per-user state.
-- AI.md remains the implementation authority; project identity and user-provided values are not guessed.
+- PART 2 governs project and embedded dependency license records.
+- PART 3 defines variables, identity resolution, structure, required files,
+  and platform support. IDEA.md values take priority over path inference.
+- PART 4 defines OS-specific paths and runtime directory use.
 
 For complete details, see AI.md PART 2, 3, 4.

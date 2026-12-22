@@ -1,28 +1,42 @@
-# AI Assistant Rules (PART 0, 1)
+# AI Assistant Rules (PART 0, 1, 33)
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
 
-- Never modify AI.md; it is the read-only implementation source of truth.
-- Never guess about product behavior, skip a relevant PART, or add unspecified features.
-- Never leave stubs, TODO/FIXME/HACK markers, or partial implementations.
-- Never treat code, generated documentation, or an existing audit as more authoritative than AI.md.
-- Never run host-affecting or host-execution work outside the isolation rules in AI.md.
+- Never modify AI.md; it is the read-only implementation authority. Never
+  guess product behavior, skip a relevant PART, or rationalize code that
+  conflicts with the spec.
+- Never leave stubs, TODO/FIXME/HACK placeholders, partial implementations, or
+  issues only in chat.
+- Never change security posture to reduce friction or run Go builds/tests or
+  binaries directly on the host.
+- Never invent IDEA variables, product behavior, or project identity.
 
 ## CRITICAL - ALWAYS DO
 
-- Before every change, inventory the topic's names, synonyms, paths, values, and rules across code, tests, docs, config, examples, CI, and specs; read each hit and account for it after editing.
-- Read the relevant AI.md PART before each task and search for existing patterns.
-- Implement all specified behavior, preserve user changes, and verify the result.
-- Resolve AI.md contradictions in the project issue list for later template correction; do not change AI.md.
-- Keep project documentation aligned and complete the applicable final-checkpoint review.
-- Follow repository communication, temp-directory, test-gate, and gitcommit instructions.
+- Before work, read the relevant current AI.md PART and inspect applicable
+  project instructions and IDEA.md. Search for existing implementations.
+- Before each topic change, inventory its names, synonyms, paths, limits, and
+  rule wording across code, tests, docs, config, i18n, templates, examples,
+  CI, Makefiles, and rule files; read every hit and account for it afterward.
+- Preserve user changes. Implement the full specified behavior, update paired
+  docs and translations, and verify with the prescribed project gates.
+- If AI.md appears wrong, flag the issue for template review; do not edit it.
+  Record deviations only when explicitly approved and in the specified file.
+- Keep TODO.AI.md limited to unfinished work; remove completed items in the
+  same change. Follow project temp, security, and commit rules.
+- Keep each `.claude/rules/*.md` summary current with its assigned PARTs,
+  required sections, and maximum 200 lines. Regenerate after AI.md changes.
 
 ## Key rules
 
-- PART 0 defines the workflow, project-file requirements, TODO hygiene, verification, commit, and push rules; PART 1 defines project-wide implementation constraints.
-- IDEA.md describes product behavior and must yield to AI.md where they conflict.
-- Progress belongs in TODO.AI.md/TODO.md, not loader files or AI.md.
+- PART 0 defines workflow, rule-file format, project files, documentation,
+  verification, and tracking. PART 1 defines architecture, security, and
+  implementation constraints. PART 33 defines IDEA.md's required structure
+  and alignment rules.
+- IDEA.md defines product behavior and variables; it never overrides AI.md.
+- Ask only about material behavior or data when the current specs do not
+  answer it. Resolve ordinary implementation details from AI.md patterns.
 
-For complete details, see AI.md PART 0, 1.
+For complete details, see AI.md PART 0, 1, 33.

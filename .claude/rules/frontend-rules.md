@@ -4,23 +4,51 @@
 
 ## CRITICAL - NEVER DO
 
-- Never move application behavior to client-only rendering or require JavaScript for core features.
-- Never emit unsafe HTML, inaccessible controls, unbounded page content, or placeholder pages.
-- Never let page templates, navigation, styles, or frontend API descriptions contradict the server.
+- Never move core application behavior to client-only rendering or require
+  JavaScript for core features.
+- Never put page-specific logic in `static/js/app.js` unless every page needs
+  it. Never add JavaScript features without the corresponding IDEA.md row.
+- Never let JavaScript read or write consent, theme, language, or banner-state
+  cookies; decide tracking; fetch translation files; or build markup using
+  `innerHTML`, `insertAdjacentHTML`, `document.write`, or HTML strings.
+- Never re-fetch content the server can render as a polling loop, or use
+  JavaScript where native HTML or CSS provides the behavior.
+- Never request geolocation on page load or retain or log device coordinates.
+- Never emit inaccessible controls, unbounded page content, placeholder pages,
+  or frontend API descriptions that contradict the server.
 
 ## CRITICAL - ALWAYS DO
 
-- Render pages on the server with the specified templates and progressive enhancement.
-- Use responsive, accessible layouts, semantic HTML, keyboard support, and localized text.
-- Ensure every server page has complete, current content and behaves without JavaScript.
-- Verify pages at supported viewport sizes and keep styles within the project's CSS architecture.
-- Register the service worker only for an installed app or a page explicitly requiring it for IDEA.md push or sync behavior; an ordinary tab removes this app's prior worker and caches without reloading.
-- Register with `updateViaCache: 'none'`, check for updates at load, on visibility and reconnect, and hourly, and activate a worker already waiting when a page loads.
-- Keep a browser E2E test for a stale worker and its caches from a previous build.
+- Render pages and core content on the server. Keep navigation, forms, search,
+  results, and preferences usable with JavaScript disabled.
+- Keep page behavior in one scoped file under `static/js/pages/`; component
+  behavior belongs under `static/js/components/`. Load each scoped file only
+  from its owning page/component template. `static/js/app.js` is limited to
+  PART 16's shared closed list.
+- Clone inert `<template>` elements for dynamic result markup and assign
+  untrusted values with `textContent`. Render translations in templates or
+  pass them in `data-*` attributes.
+- Keep consent, theme, language, and dismissal forms as ordinary server-handled
+  POSTs; optional enhancements submit the same form and let the server set
+  cookies.
+- Use responsive, accessible layouts, semantic HTML, keyboard support,
+  localized text, shared theme tokens, and the specified component catalog.
+- If IDEA.md declares `uses_geolocation: true`, request a one-shot position
+  only after a user action, use it for that lookup, redact it from logs, and
+  disclose collection and purpose on the privacy page. The Permissions-Policy
+  enables declared features for `(self)` and disables undeclared features.
+- Keep scoped JavaScript within its 300 nonblank, noncomment line budget and
+  `app.js` within its shared and total budgets. Keep regression tests for
+  server-rendered fallbacks, script loading, API-base selection, safe DOM
+  updates, privacy logging, and accessibility.
+- Follow service-worker registration, update, and stale-worker test behavior
+  specified by PART 16.
 
 ## Key rules
 
-- PART 16 governs every server-rendered page, template, asset, and browser interaction.
-- Keep frontend behavior consistent with the API contract, IDEA.md, and current docs.
+- PART 16 governs all server-rendered pages, templates, assets, and browser
+  interactions. PART 30 governs localization and accessibility.
+- IDEA.md declares product-specific JavaScript features; it does not weaken
+  the JavaScript closed list or the no-JavaScript baseline.
 
-For complete details, see AI.md PART 16.
+For complete details, see AI.md PART 16, 30.

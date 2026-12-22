@@ -4,21 +4,28 @@
 
 ## CRITICAL - NEVER DO
 
-- Never put Dockerfiles or Compose files in the repository root.
-- Never use production or development Compose files for AI-driven automated tests.
-- Never store runtime mounts, volumes, credentials, or test state in the project tree.
-- Never publish an image from local development commands.
+- Never place Dockerfiles or Compose files at the repository root.
+- Never use production or development Compose files for AI-driven automated
+  tests; never put runtime mounts, secrets, or test state in the checkout.
+- Never run the app as root when the specified unprivileged runtime applies.
+- Never publish or push an image from local development commands.
 
 ## CRITICAL - ALWAYS DO
 
-- Keep container definitions under `docker/` and follow the required base image/runtime contract.
-- Use `docker/docker-compose.test.yml` only through the permitted test workflow.
-- Mount test runtime data from project-scoped OS temp directories.
-- Keep image build and deployment docs aligned with actual files and tags.
+- Keep Docker definitions under `docker/` and satisfy the required base image,
+  multi-stage build, static binary, metadata, entrypoint, and signal contracts.
+- Keep production, development, and test Compose variants separate and follow
+  each variant's exact volumes, environment defaults, health checks, network,
+  and privilege rules.
+- For automated tests, use only the permitted test Compose workflow and mount
+  artifacts/runtime state from the project-scoped OS temp root.
+- Keep paths, tags, architectures, registry configuration, labels, and
+  operator docs synchronized with the actual Docker files.
 
 ## Key rules
 
-- PART 26 defines image build, compose, runtime, and container security requirements.
-- CI/CD performs publishing; local `make docker` builds without pushing.
+- PART 26 defines Dockerfile and Compose layout, image construction, runtime
+  security, volume paths, tags, and AI testing restrictions.
+- CI owns image publishing; local Docker targets only build locally.
 
 For complete details, see AI.md PART 26.

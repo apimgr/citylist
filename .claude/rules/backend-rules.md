@@ -4,21 +4,39 @@
 
 ## CRITICAL - NEVER DO
 
-- Never swallow errors, return unbounded responses, expose secrets, or log raw credentials/tokens.
-- Never bypass input validation, authorization boundaries, rate/abuse controls, or safe database access.
-- Never add an external runtime service dependency beyond the documented optional overlay daemons.
-- Never enable Tor/I2P behavior contrary to the required detection and opt-in rules.
+- Never expose secrets, private data, internal paths, or useful enumeration
+  signals in public responses, including debug responses.
+- Never log raw credentials, tokens, sensitive query values, or private data.
+- Never skip input validation, parameterized queries, output sanitization,
+  authorization, rate limits, or other required defense-in-depth layers.
+- Never add external runtime services beyond documented optional overlay
+  daemons, or enable Tor/I2P behavior contrary to PART 31.
 
 ## CRITICAL - ALWAYS DO
 
-- Use the specified error handling, cache bounds, database practices, and audit logging.
-- Keep public server APIs read-only; validate and bound all input and resource use.
-- Apply PART 11 security controls and redact sensitive data from output.
-- Implement Tor auto-detection and I2P defaults/configuration exactly as PART 31 defines.
+- Keep public endpoints safe for unauthenticated callers. Expose the public
+  operational fields specified by PART 11 and keep detailed diagnostics
+  debug-only; stack traces never appear in HTTP responses.
+- Validate and bound input, queries, response sizes, and resource use. Use
+  parameterized database access and escape rendered output.
+- Redact sensitive query parameters in every URL-bearing report, log, and
+  error context. Treat precise device coordinates as private: if IDEA declares
+  geolocation, send them for the requested lookup only and never retain or log
+  them. The privacy page must disclose the data and purpose.
+- Emit the required security headers on every response. Build
+  `Permissions-Policy` from the fixed feature sets and IDEA `uses_*` flags;
+  declared features are `(self)`, undeclared features remain disabled.
+- Use the specified error handling, caching, database, and audit-log patterns.
+  Keep audit logs machine-readable and logs free of control characters and
+  terminal decoration.
+- Keep Tor and I2P optional at runtime and follow PART 31's detection,
+  configuration, security, and exposure rules.
 
 ## Key rules
 
-- PART 9 covers errors and caching; PART 10 covers persistence; PART 11 is the security/logging authority.
-- Overlay processes are optional at runtime and the server must continue without them.
+- PART 9 covers errors and caching; PART 10 covers persistence; PART 11 is the
+  security, headers, privacy, and logging authority; PART 31 covers Tor/I2P.
+- A public API is read-only unless IDEA and the applicable API contract define
+  a specific write operation.
 
 For complete details, see AI.md PART 9, 10, 11, 31.

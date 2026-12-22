@@ -4,25 +4,36 @@
 
 ## CRITICAL - NEVER DO
 
-- Never add configuration keys outside the specified namespaces or silently change defaults.
-- Never use environment variables or flags to bypass the specified file-based server configuration model.
-- Never persist secrets in ordinary configuration files or logs.
-- Never use `strconv.ParseBool`; configuration booleans use `config.ParseBoolOrDefault`, and request booleans use `config.ParseBool` with validation errors.
-- Never enable debug endpoints from a config file or treat development mode as debug mode.
+- Never add undocumented configuration keys, move keys between namespaces,
+  silently change defaults, or use environment variables as an alternate
+  runtime configuration system.
+- Never store secrets in ordinary configuration or logs.
+- Never use `strconv.ParseBool`; use the specified config boolean parser and
+  validate request booleans.
+- Never treat development as debug, enable debug endpoints from config, or
+  disable security controls because debug is active.
+- Never discard a last-good configuration or stop startup for a recoverable
+  invalid value or unparseable replacement file.
 
 ## CRITICAL - ALWAYS DO
 
-- Use the exact configuration paths and types defined in AI.md.
-- Validate configuration and report actionable errors; preserve documented mode behavior.
-- Support the required area files, secrets handling, path resolution, and hot reload behavior.
-- Update configuration examples and reference documentation when behavior changes.
-- Resolve mode in order: `--mode`, `MODE`, `server.mode`, then production; resolve debug in order: `--debug`, non-empty `DEBUG`, debug-mode default, then false.
-- Treat `MODE=debug` as explicit opt-in that defaults debug on; an explicit `--debug` or non-empty `DEBUG` value overrides it.
+- Use the exact file formats, paths, schemas, defaults, precedence, and
+  validation rules in AI.md. Keep configuration file-only and support the
+  specified directory files, secrets file, path normalization, and hot reload.
+- Resolve mode as `--mode`, `MODE`, `server.mode`, then production. Resolve
+  debug as `--debug`, non-empty `DEBUG`, debug-mode default, then false; an
+  explicit debug value wins.
+- Apply maintenance and critical-error behavior with the specified safe
+  degradation and operator guidance.
+- Keep port selection, server listeners, and reverse-proxy handling within
+  PART 12's fixed rules. Do not invent fallback ports or configuration knobs.
+- Update examples and reference docs when a config contract changes.
 
 ## Key rules
 
-- PART 5 defines approved configuration libraries and file formats.
-- PART 6 defines application modes and precedence.
-- PART 12 defines server configuration layout, defaults, and reload behavior.
+- PART 5 defines config storage, file precedence, parsing, validation, paths,
+  ports, and environment-variable scope.
+- PART 6 defines mode/debug semantics and debug-only endpoints.
+- PART 12 defines server configuration layout, defaults, listeners, and reload.
 
 For complete details, see AI.md PART 5, 6, 12.

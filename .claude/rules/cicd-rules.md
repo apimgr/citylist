@@ -4,21 +4,33 @@
 
 ## CRITICAL - NEVER DO
 
-- Never make CI call the local Makefile as its build/test contract.
-- Never use mutable/unverified third-party actions or omit the required provider workflows.
-- Never let a workflow publish on an unapproved event or without required checks.
-- Never claim a push is complete before checking the provider CI run.
+- Never make CI depend on the local Makefile contract or expose secrets to
+  untrusted/fork code.
+- Never use mutable, unverified third-party workflow actions or grant jobs
+  broader permissions than required.
+- Never build, publish, tag, or release on an event not allowed by PART 27, or
+  skip required security and quality gates.
+- Never claim push or release completion without inspecting the provider's
+  resulting CI run and resolving failures.
 
 ## CRITICAL - ALWAYS DO
 
-- Keep all five required provider configurations aligned with PART 27.
-- Run tools directly in the specified toolchain container and match the Makefile test steps.
-- Pin and verify workflow dependencies according to the project CI conventions.
-- Validate workflow syntax and behavior; after push, inspect CI and fix failures.
+- Maintain the required provider configurations and equivalent build, test,
+  security, release, and image workflows for the project's actual provider.
+- Use explicit commands and inline environment variables in CI; build the
+  binaries and artifacts that exist in the repository.
+- Pin and verify dependencies/actions according to the current CI conventions;
+  use least-privilege permissions and safe event handling.
+- Keep workflow variables, release channels, artifact names, checksums,
+  permissions, and documentation aligned across supported providers.
+- Run syntax and workflow validation through the prescribed checks. After a
+  push, inspect provider CI and fix failures before reporting completion.
 
 ## Key rules
 
-- PART 27 defines provider events, jobs, release flows, secret handling, and required gates.
-- Local Makefile targets are for development; CI expresses its own equivalent commands.
+- PART 27 defines provider workflows, events, jobs, secrets, release flows,
+  container publishing, and required gates.
+- Local Makefile targets are for development; CI expresses its own equivalent
+  commands and owns publishing.
 
 For complete details, see AI.md PART 27.
