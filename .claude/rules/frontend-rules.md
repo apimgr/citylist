@@ -51,4 +51,4 @@
 - IDEA.md declares product-specific JavaScript features; it does not weaken
   the JavaScript closed list or the no-JavaScript baseline.
 
-For complete details, see AI.md PART 16, 30.
+For current authoritative details, read AI.md PART 16, 30 before implementation.

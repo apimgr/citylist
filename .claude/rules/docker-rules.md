@@ -28,4 +28,4 @@
   security, volume paths, tags, and AI testing restrictions.
 - CI owns image publishing; local Docker targets only build locally.
 
-For complete details, see AI.md PART 26.
+For current authoritative details, read AI.md PART 26 before implementation.

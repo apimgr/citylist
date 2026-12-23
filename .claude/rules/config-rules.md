@@ -39,4 +39,4 @@
 - PART 6 defines mode/debug semantics and debug-only endpoints.
 - PART 12 defines server configuration layout, defaults, listeners, and reload.
 
-For complete details, see AI.md PART 5, 6, 12.
+For current authoritative details, read AI.md PART 5, 6, 12 before implementation.

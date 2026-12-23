@@ -4,7 +4,7 @@ Citylist offers public read-only interfaces for browser applications, scripts, a
 
 ## HTTP APIs
 
-- REST: `/api/v1/`
+- REST: `/api/v1` (canonical versioned API root; a trailing slash redirects to it)
 - GraphQL: `GET` or `POST /api/graphql` or `/api/v1/server/graphql`
 - OpenAPI JSON: `/api/v1/server/swagger` or `/api/swagger`
 - Swagger documentation page: `/server/docs/swagger`

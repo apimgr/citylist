@@ -32,4 +32,4 @@
   output locations, release artifacts, and test gate.
 - `make docker` builds locally and never pushes; publishing belongs to CI.
 
-For complete details, see AI.md PART 25.
+For current authoritative details, read AI.md PART 25 before implementation.

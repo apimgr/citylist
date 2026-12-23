@@ -41,4 +41,4 @@
 - PART 29 governs ReadTheDocs files and synchronization.
 - PART 30 governs i18n, locale parity, RTL, accessibility, and a11y tests.
 
-For complete details, see AI.md PART 28, 29, 30.
+For current authoritative details, read AI.md PART 28, 29, 30 before implementation.

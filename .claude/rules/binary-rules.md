@@ -33,4 +33,4 @@
 - PART 8 defines the server binary and CLI contracts.
 - PART 32 defines the required companion client and its runtime behavior.
 
-For complete details, see AI.md PART 7, 8, 32.
+For current authoritative details, read AI.md PART 7, 8, 32 before implementation.

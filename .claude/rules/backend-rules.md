@@ -39,4 +39,4 @@
 - A public API is read-only unless IDEA and the applicable API contract define
   a specific write operation.
 
-For complete details, see AI.md PART 9, 10, 11, 31.
+For current authoritative details, read AI.md PART 9, 10, 11, 31 before implementation.

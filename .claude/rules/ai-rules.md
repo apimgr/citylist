@@ -41,4 +41,4 @@
 - Ask only about material behavior or data when the current specs do not
   answer it. Resolve ordinary implementation details from AI.md patterns.
 
-For complete details, see AI.md PART 0, 1, 33.
+For current authoritative details, read AI.md PART 0, 1, 33 before implementation.

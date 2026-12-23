@@ -34,4 +34,4 @@
 - Local Makefile targets are for development; CI expresses its own equivalent
   commands and owns publishing.
 
-For complete details, see AI.md PART 27.
+For current authoritative details, read AI.md PART 27 before implementation.

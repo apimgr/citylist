@@ -34,4 +34,4 @@
   and platform support. IDEA.md values take priority over path inference.
 - PART 4 defines OS-specific paths and runtime directory use.
 
-For complete details, see AI.md PART 2, 3, 4.
+For current authoritative details, read AI.md PART 2, 3, 4 before implementation.

@@ -30,4 +30,4 @@
   removal, and disable operations.
 - PART 24 governs built-in service support and platform-specific templates.
 
-For complete details, see AI.md PART 23, 24.
+For current authoritative details, read AI.md PART 23, 24 before implementation.

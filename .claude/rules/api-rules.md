@@ -35,4 +35,4 @@
   content negotiation, and API schema synchronization.
 - PART 15 defines SSL/TLS and Let's Encrypt support.
 
-For complete details, see AI.md PART 13, 14, 15.
+For current authoritative details, read AI.md PART 13, 14, 15 before implementation.

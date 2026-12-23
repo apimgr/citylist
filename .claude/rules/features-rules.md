@@ -39,4 +39,4 @@
 - PART 21: backup and restore.
 - PART 22: update commands and self-update.
 
-For complete details, see AI.md PART 17, 18, 19, 20, 21, 22.
+For current authoritative details, read AI.md PART 17, 18, 19, 20, 21, 22 before implementation.
