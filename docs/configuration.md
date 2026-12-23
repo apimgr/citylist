@@ -137,7 +137,7 @@ web:
     publish_pgp_key: true
 ```
 
-The optional CLI download settings belong in `server.d/maintenance.yml`, never in `server.yml`:
+The optional CLI download settings can be placed in `server.yml` or any operator-managed drop-in:
 
 ```yaml
 cli:
@@ -150,29 +150,9 @@ The `?lang=` query parameter selects a supported language for the current reques
 
 ## Configuration drop-ins
 
-Citylist merges built-in defaults, `server.yml`, then `.yml` and `.yaml` files in `server.d/` in byte-wise filename order. Nested maps merge by key; a scalar or list replaces the earlier value, and lists are never appended. A `null` value clears an earlier override and restores that setting's built-in default. Hidden files, backups, other extensions, subdirectories, and symlinks that resolve outside `server.d/` are ignored. The directory is private (`0700`) and drop-in files are private (`0600`).
+Citylist merges built-in defaults, `server.yml`, then `.yml` and `.yaml` files in `server.d/` in byte-wise filename order. Nested maps merge by key; a scalar or list replaces the earlier value, and lists are never appended. Missing and `null` values do not override a lower layer. Empty values also fall through unless that setting defines an empty value. Hidden files, backups, other extensions, and subdirectories are ignored. Symlinked drop-ins are read through their links. The directory is private (`0700`) and drop-in files are private (`0600`).
 
-Use the file assigned to the setting area. The automatic migration puts settings found in an older all-in-one `server.yml` into these files:
-
-| File | Settings |
-|---|---|
-| `server.d/branding.yml` | `server.branding`, `server.seo`, `web.ui` |
-| `server.d/web.yml` | Other `web.*`, plus `server.cors`, `server.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, `server.i18n` |
-| `server.d/pages.yml` | `server.pages` |
-| `server.d/contact.yml` | `server.contact` |
-| `server.d/privacy.yml` | `server.privacy`, `server.compliance`, `server.tracking` |
-| `server.d/security.yml` | `server.security`, `server.rate_limit`, `server.geoip`, `server.limits`, `server.tokens`, `data.*` |
-| `server.d/logs.yml` | `server.logs` |
-| `server.d/metrics.yml` | `server.metrics` |
-| `server.d/notifications.yml` | `server.notifications` |
-| `server.d/tor.yml` | `server.tor`, top-level `tor` |
-| `server.d/i2p.yml` | `server.i2p` |
-| `server.d/maintenance.yml` | `server.maintenance`, scheduler and update settings |
-
-The built-in persistent scheduler registers `ssl_renewal`, `geoip_update`, `blocklist_update`, `security_cleanup`, `keyserver_retry`, `cve_update`, `update_check`, `token_cleanup`, `log_rotation`, `backup_daily`, `backup_hourly`, `disk_check`, `database_check`, `healthcheck_self`, `dataset_health`, and `maintenance_health`. `dataset_health` refreshes registered dataset checks every 60 seconds. `maintenance_health` checks recovery every 10 seconds and cannot be disabled or rescheduled; actual recovery attempts follow `server.maintenance.self_healing.retry_interval`. `database_check` probes both database handles at `server.notifications.database_error.check_interval`; the threshold and repeat interval control operator alerts. `keyserver_retry` checks durable keyserver retry state every 15 minutes and makes no network request until an attempt is due. Branding images refresh independently at startup and every 24 hours; this fixed interval is not a scheduler task or configuration option. A failed fetch leaves the previous cached image available. `tor_health` and `i2p_health` are registered only when their respective overlay services are enabled. Disabled GeoIP and blocklist features do not register their update tasks. Other configurable tasks use the schedule and enabled state under `server.scheduler.tasks`; each task also accepts a positive `timeout` (default `1h`) that sets its distributed lease to twice the timeout, with a 10-minute minimum. A configured task without a registered implementation is skipped.
-| `server.d/app.yml` | Project-specific and otherwise unassigned settings |
-
-For example, use `server.d/i2p.yml` to keep overlay settings separate from the listener configuration:
+Settings stay in the file where the operator places them; Citylist does not split or move settings between `server.yml` and drop-ins. For example, an operator may keep overlay settings in `server.d/i2p.yml`:
 
 ```yaml
 server:
@@ -180,9 +160,11 @@ server:
     enabled: false
 ```
 
+The persistent scheduler registers `ssl_renewal`, `geoip_update`, `blocklist_update`, `security_cleanup`, `keyserver_retry`, `cve_update`, `update_check`, `token_cleanup`, `log_rotation`, `backup_daily`, `backup_hourly`, `disk_check`, `database_check`, `healthcheck_self`, `dataset_health`, and `maintenance_health`. `dataset_health` refreshes registered dataset checks every 60 seconds. `maintenance_health` checks recovery every 10 seconds and cannot be disabled or rescheduled; recovery attempts follow `server.maintenance.self_healing.retry_interval`. `database_check` probes both database handles at `server.notifications.database_error.check_interval`; its threshold and repeat interval control operator alerts. `keyserver_retry` checks durable retry state every 15 minutes and makes no network request until an attempt is due. Branding images refresh independently at startup and every 24 hours. `tor_health` and `i2p_health` are registered only when their services are enabled. Disabled GeoIP and blocklist features do not register update tasks. Other configurable tasks use `server.scheduler.tasks`; each accepts a positive `timeout` (default `1h`) that sets its distributed lease to twice the timeout, with a 10-minute minimum. A configured task without a registered implementation is skipped.
+
 The supported I2P controls are `server.i2p.enabled`, `binary`, `sam_address`, `virtual_port`, `inbound_length`, `outbound_length`, `inbound_quantity`, `outbound_quantity`, `signature_type`, and `bootstrap_timeout`. I2P defaults off on a host or VM and on in a container; `--i2p`, `I2P_ENABLED`, and an explicit config value override that computed default, in that order. If enabled without a local `i2pd` process, Citylist may connect to the configured SAM bridge.
 
-Tor hidden service support starts automatically when a `tor` binary is available. Its settings belong in `server.d/tor.yml`; `use_network` controls only app-originated outbound HTTP requests. Tor and I2P use dedicated loopback backends and do not change the public listener.
+Tor hidden service support starts automatically when a `tor` binary is available. Its settings may be placed in `server.yml` or an operator-managed drop-in; `use_network` controls only app-originated outbound HTTP requests. Tor and I2P use dedicated loopback backends and do not change the public listener.
 
 ## Settings reference
 
