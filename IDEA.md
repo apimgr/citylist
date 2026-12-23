@@ -118,69 +118,79 @@ City and ZIP lookup requests use only the embedded datasets and never call upstr
 
 ### API routes
 
+
 The following routes are part of Citylist's user-facing product. `{api_version}` is the configured version segment (default `v1`). Public geographic lookups do not require a token and never mutate city or ZIP data. Browser preference and contact forms use CSRF protection. API preference operations affect only the caller's guest preference cookies; owner-token API operations require a primary owner Bearer token unless otherwise noted. JSON uses the `ok`/`data` envelope where applicable; supported pages and APIs negotiate text when requested.
 
 | Method | Path | Auth | Purpose and request/response summary |
+
+| Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
-| GET | `/` | Public | City lookup home page. |
-| GET | `/search` | Public | City and ZIP search interface. |
-| GET | `/coordinates` | Public | Coordinate-based city/ZIP lookup interface. |
-| GET | `/server/about`, `/server/help`, `/server/help/mcp`, `/server/security`, `/server/privacy`, `/server/dpo`, `/server/terms` | Public | Informational pages, help, and privacy contact. |
-| GET, POST | `/server/contact` | Public | Contact form and submission; bounded anti-abuse checks apply. |
-| GET | `/server/security/policy`, `/server/security/thanks` | Public | Disclosure policy and public acknowledgments for researchers who consented to credit. |
-| GET | `/server/security/report/{trackingID}` | `token` query value, usable once per day | View report status using the emailed link; this is GET-only and has no API mirror. |
-| POST | `/server/consent` | Public, CSRF-protected | Save accepted, declined, or granular preference and analytics consent. |
-| POST | `/server/ccpa` | Public, CSRF-protected; only when `server.privacy.data.sold` is true | Record or clear the CCPA sale opt-out. |
-| GET | `/server/healthz` | Public | Public health/build status page, including maintenance while dependencies recover; negotiates HTML, JSON, or text. |
-| GET, HEAD | `/server/preferences` | Public | Guest preferences form. |
-| POST | `/server/preferences` | Public, CSRF-protected | Save theme, language, consent, conditional CCPA opt-out, or reset; redirects to a safe local path. |
-| GET | `/server/preferences/tokens` | Public page; owner actions credential-gated | Issue/restore primary owner token and manage primary/linked tokens in the browser. |
-| POST | `/server/preferences/token/create`, `/server/preferences/token/restore`, `/server/preferences/token/forget`, `/server/preferences/token/reveal`, `/server/preferences/token/rotate`, `/server/preferences/token/revoke` | CSRF-protected; primary owner token required for reveal, rotate, and revoke | Browser primary-token create, restore, forget-this-browser, reveal, rotate, and confirmed revoke actions. |
-| POST | `/server/preferences/tokens` | CSRF-protected; owner token required | Create a linked token. |
-| POST | `/server/preferences/tokens/{id}/reveal`, `/server/preferences/tokens/{id}/rotate`, `/server/preferences/tokens/{id}/update`, `/server/preferences/tokens/{id}/revoke` | CSRF-protected; owner token required | Reveal, rotate, update, or revoke a linked token. |
-| GET | `/server/preferences/sync` | Public | Export current guest preferences as a URL and short code; HTML, text, or JSON by negotiation. |
-| POST | `/server/preferences/sync` | Public, CSRF-protected | Import preferences from a URL, query string, or short code and redirect safely. |
-| GET | `/server/preferences/sync/import` | Public | Import preferences from URL query parameters; redirects safely. |
-| GET | `/server/docs/swagger`, `/server/docs/graphql` | Public | OpenAPI/Swagger and GraphQL browser documentation. |
-| GET, POST | `/api/graphql`, `/api/{api_version}/server/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
-| POST | `/api/{api_version}/server/mcp`, `/api/mcp`, `/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
-| GET, HEAD | `/locales/{lang}.json`, `/static/*` | Public | Embedded locale catalog and static web assets. |
+| GET | `/api/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| POST | `/api/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| GET | `/api/{api_version}/server/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| POST | `/api/{api_version}/server/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| POST | `/api/{api_version}/server/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
+| POST | `/api/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
+| POST | `/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
 | GET | `/api/{api_version}` | Public | API description and endpoint discovery. The trailing-slash form redirects to this canonical route. |
 | GET | `/api/{api_version}/homepage` | Public | Localized canonical homepage data, rendered by `/`. |
 | GET | `/api/{api_version}/cities` | Public | Paginated city list (`page`, `limit`). |
 | GET | `/api/{api_version}/cities/search` | Public | Search by `q`, optional country code and limit. |
 | GET | `/api/{api_version}/cities/{id}` | Public | Look up a GeoNames city ID. |
 | GET | `/api/{api_version}/cities/country/{code}` | Public | List cities by ISO country code. |
-| GET, POST | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from coordinates; POST body is read-only and bounded. |
+| GET | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from coordinates; POST body is read-only and bounded. |
+| POST | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from coordinates; POST body is read-only and bounded. |
 | GET | `/api/{api_version}/cities/nearby` | Public | Find nearby cities within a bounded radius. |
 | GET | `/api/{api_version}/zipcodes/{zip}` | Public | Look up a five-digit US ZIP code. |
 | GET | `/api/{api_version}/zipcodes/search` | Public | Search ZIP locations by city and optional state. |
 | GET | `/api/{api_version}/zipcodes/state/{state}` | Public | Paginated ZIP locations by state. |
 | GET | `/api/{api_version}/zipcodes/nearby` | Public | Find ZIP locations near coordinates. |
-| GET | `/api/{api_version}/random`, `/api/{api_version}/random.txt` | Public | Return a random city as JSON or text. |
-| GET | `/api/{api_version}/stats`, `/api/{api_version}/stats.txt` | Public | Dataset statistics as JSON or text. |
-| GET | `/api/{api_version}/count`, `/api/{api_version}/count.txt` | Public | City count as JSON or text. |
-| GET | `/api/{api_version}/server/about`, `/api/{api_version}/server/help`, `/api/{api_version}/server/help/mcp`, `/api/{api_version}/server/security`, `/api/{api_version}/server/privacy`, `/api/{api_version}/server/dpo`, `/api/{api_version}/server/terms` | Public | JSON or negotiated text mirrors of informational pages. |
-| GET, POST | `/api/{api_version}/server/contact` | Public | Contact form metadata or bounded submission API. |
-| GET, POST | `/api/{api_version}/server/preferences` | Public | Read or update guest preferences using JSON or form fields; no CSRF token is required. |
+| GET | `/api/{api_version}/random` | Public | Return a random city as JSON or text. |
+| GET | `/api/{api_version}/random.txt` | Public | Return a random city as JSON or text. |
+| GET | `/api/{api_version}/stats` | Public | Dataset statistics as JSON or text. |
+| GET | `/api/{api_version}/stats.txt` | Public | Dataset statistics as JSON or text. |
+| GET | `/api/{api_version}/count` | Public | City count as JSON or text. |
+| GET | `/api/{api_version}/count.txt` | Public | City count as JSON or text. |
+| GET | `/api/{api_version}/server/about` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/help` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/help/mcp` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/security` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/privacy` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/dpo` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/terms` | Public | JSON or negotiated text mirrors of informational pages. |
+| GET | `/api/{api_version}/server/contact` | Public | Contact form metadata or bounded submission API. |
+| POST | `/api/{api_version}/server/contact` | Public | Contact form metadata or bounded submission API. |
+| GET | `/api/{api_version}/server/preferences` | Public | Read or update guest preferences using JSON or form fields; no CSRF token is required. |
+| POST | `/api/{api_version}/server/preferences` | Public | Read or update guest preferences using JSON or form fields; no CSRF token is required. |
 | GET | `/api/{api_version}/server/preferences/sync` | Public | Export preference state, canonical URL, and short code as JSON. |
 | GET | `/api/{api_version}/server/preferences/sync/import` | Public | Import query or code values and return JSON. |
 | GET | `/api/{api_version}/server/preferences/tokens` | Primary owner Bearer token | List owner tokens. |
-| POST | `/api/{api_version}/server/preferences/tokens`, `/api/{api_version}/server/preferences/tokens/primary` | Primary owner Bearer token for linked-token creation; public for primary-token issuance | Create linked or primary owner tokens. |
-| POST | `/api/{api_version}/server/preferences/tokens/primary/reveal`, `/api/{api_version}/server/preferences/tokens/primary/rotate` | Primary owner Bearer token | Reveal or rotate the primary token. |
+| POST | `/api/{api_version}/server/preferences/tokens` | Primary owner Bearer token for linked-token creation; public for primary-token issuance | Create linked or primary owner tokens. |
+| POST | `/api/{api_version}/server/preferences/tokens/primary` | Primary owner Bearer token for linked-token creation; public for primary-token issuance | Create linked or primary owner tokens. |
+| POST | `/api/{api_version}/server/preferences/tokens/primary/reveal` | Primary owner Bearer token | Reveal or rotate the primary token. |
+| POST | `/api/{api_version}/server/preferences/tokens/primary/rotate` | Primary owner Bearer token | Reveal or rotate the primary token. |
 | DELETE | `/api/{api_version}/server/preferences/tokens/primary` | Primary owner Bearer token and confirmation of the token's final four characters | Revoke the primary token and delete its owner and linked tokens. |
-| POST | `/api/{api_version}/server/preferences/tokens/{id}/reveal`, `/api/{api_version}/server/preferences/tokens/{id}/rotate` | Primary owner Bearer token | Reveal or rotate a linked token. |
-| PATCH, DELETE | `/api/{api_version}/server/preferences/tokens/{id}` | Primary owner Bearer token | Rename, change expiry, or revoke a linked token. |
+| POST | `/api/{api_version}/server/preferences/tokens/{id}/reveal` | Primary owner Bearer token | Reveal or rotate a linked token. |
+| POST | `/api/{api_version}/server/preferences/tokens/{id}/rotate` | Primary owner Bearer token | Reveal or rotate a linked token. |
+| PATCH | `/api/{api_version}/server/preferences/tokens/{id}` | Primary owner Bearer token | Rename, change expiry, or revoke a linked token. |
+| DELETE | `/api/{api_version}/server/preferences/tokens/{id}` | Primary owner Bearer token | Rename, change expiry, or revoke a linked token. |
 | GET | `/api/{api_version}/server/auth/check` | Bearer token | Validate operator or owner credentials without returning the raw token. |
-| GET | `/api/{api_version}/server/healthz`, `/api/healthz` | Public | Machine-readable public health response, including maintenance while dependencies recover. |
-| GET | `/api/{api_version}/server/security/policy`, `/api/{api_version}/server/security/thanks` | Public | JSON mirrors of the disclosure policy and researcher acknowledgments. |
-| GET | `/api/{api_version}/server/swagger`, `/api/swagger` | Public | OpenAPI JSON document. |
-| GET | `/manifest.json`, `/sw.js`, `/robots.txt` | Public | PWA manifest, service worker, and crawler policy. |
-| GET, HEAD | `/.well-known/security.txt`, `/.well-known/pgp-key.asc`, `/.well-known/llms.txt`, `/llms.txt` | Public | Security contact, optional published OpenPGP public key, and machine-readable service discovery. The PGP key route returns 404 unless publication is enabled and a public key exists. |
-| GET | `/healthz` | Public, optional | Root health alias when enabled by server configuration. |
+| GET | `/api/{api_version}/server/healthz` | Public | Machine-readable public health response, including maintenance while dependencies recover. |
+| GET | `/api/healthz` | Public | Machine-readable public health response, including maintenance while dependencies recover. |
+| GET | `/api/{api_version}/server/security/policy` | Public | JSON mirrors of the disclosure policy and researcher acknowledgments. |
+| GET | `/api/{api_version}/server/security/thanks` | Public | JSON mirrors of the disclosure policy and researcher acknowledgments. |
+| GET | `/api/{api_version}/server/swagger` | Public | OpenAPI JSON document. |
+| GET | `/api/swagger` | Public | OpenAPI JSON document. |
 
-The API preferences and sync endpoints act only on guest browser preference cookies. Sync exports theme, language, and valid `citylist_pref_*` values, excluding consent, CCPA, build, CSRF, and credential cookies. Owner-token API routes ignore cookies and require explicit Bearer authentication. No route creates or mutates city or ZIP records.
+### Page routes
 
+Citylist provides server-rendered city search and coordinate lookup pages. The remaining server pages and form actions are template routes defined by AI.md.
+
+| Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
+|------|--------|----------------|------|---------|-------------|------------------|
+| `/` | GET | City lookup home page | Public | Search for a city or ZIP code from the home page. | N/A | N/A |
+| `/search` | GET | City and ZIP search page | Public | Search city and ZIP records by name and optional filters. | N/A | `/api/{api_version}/cities/search` and `/api/{api_version}/zipcodes/search` |
+| `/coordinates` | GET | Coordinate lookup page | Public | Find the nearest city or ZIP location for supplied coordinates. | N/A | `/api/{api_version}/cities/coordinates` |
 ### Homepage
 
 - `title`: World Cities Database
