@@ -1,6 +1,8 @@
 # Configuration
 
-Citylist reads `server.yml`, ordered YAML area files from `yaml.d/`, and `secrets.yml`. A fresh install creates only the node-specific `server.yml` and `secrets.yml`; built-in defaults supply other settings until an operator creates an area file or an existing all-in-one `server.yml` is migrated. The configuration directory is enforced as mode `0700`; `server.yml`, area files, and `secrets.yml` are enforced as mode `0600`. There is no web administration panel. Watched configuration files reload when changed; restart the process for settings that are only read during startup. Successful reloads and rejected edits create `config.file_changed` and `config.reload_rejected` audit events containing changed or rejected key names only, never values. A rejected edit leaves the last known good configuration active and the file untouched.
+Citylist reads `server.yml`, ordered YAML area files from `server.d/`, and `secrets.yml`. A fresh install creates only the node-specific `server.yml` and `secrets.yml`; built-in defaults supply other settings until an operator creates an area file or an existing all-in-one `server.yml` is migrated. The configuration directory is enforced as mode `0700`; `server.yml`, area files, and `secrets.yml` are enforced as mode `0600`. There is no web administration panel. Watched configuration files reload when changed; restart the process for settings that are only read during startup. Successful reloads and rejected edits create `config.file_changed` and `config.reload_rejected` audit events containing changed or rejected key names only, never values. A rejected edit leaves the last known good configuration active and the file untouched.
+
+Earlier releases used `yaml.d/`. On startup, Citylist renames it to `server.d/` when no `server.d/` exists. If both directories exist, `server.d/` is active and `yaml.d/` is ignored with a warning. If a read-only configuration directory prevents the rename, Citylist reads the legacy directory as `server.d/` and warns.
 
 On first server startup, Citylist also creates `secrets.yml` with mode `0600`. It contains a randomly generated `adm_` operator token, a 32-byte AES encryption key, and separate `mtr_` bearer tokens for the Prometheus, Grafana, and Loki metrics endpoints. The operator token is printed once to the server's standard output; the metrics tokens are read from `secrets.yml`. These values are merged into runtime configuration and are never written to `server.yml`. `citylist --status` reads listener settings without creating secrets.
 
@@ -135,7 +137,7 @@ web:
     publish_pgp_key: true
 ```
 
-The optional CLI download settings belong in `yaml.d/maintenance.yml`, never in `server.yml`:
+The optional CLI download settings belong in `server.d/maintenance.yml`, never in `server.yml`:
 
 ```yaml
 cli:
@@ -148,29 +150,29 @@ The `?lang=` query parameter selects a supported language for the current reques
 
 ## Configuration drop-ins
 
-Citylist merges built-in defaults, `server.yml`, then `.yml` and `.yaml` files in `yaml.d/` in byte-wise filename order. Nested maps merge by key; a scalar or list replaces the earlier value, and lists are never appended. A `null` value clears an earlier override and restores that setting's built-in default. Hidden files, backups, other extensions, subdirectories, and symlinks that resolve outside `yaml.d/` are ignored. The directory is private (`0700`) and drop-in files are private (`0600`).
+Citylist merges built-in defaults, `server.yml`, then `.yml` and `.yaml` files in `server.d/` in byte-wise filename order. Nested maps merge by key; a scalar or list replaces the earlier value, and lists are never appended. A `null` value clears an earlier override and restores that setting's built-in default. Hidden files, backups, other extensions, subdirectories, and symlinks that resolve outside `server.d/` are ignored. The directory is private (`0700`) and drop-in files are private (`0600`).
 
 Use the file assigned to the setting area. The automatic migration puts settings found in an older all-in-one `server.yml` into these files:
 
 | File | Settings |
 |---|---|
-| `yaml.d/branding.yml` | `server.branding`, `server.seo`, `web.ui` |
-| `yaml.d/web.yml` | Other `web.*`, plus `server.cors`, `server.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, `server.i18n` |
-| `yaml.d/pages.yml` | `server.pages` |
-| `yaml.d/contact.yml` | `server.contact` |
-| `yaml.d/privacy.yml` | `server.privacy`, `server.compliance`, `server.tracking` |
-| `yaml.d/security.yml` | `server.security`, `server.rate_limit`, `server.geoip`, `server.limits`, `server.tokens`, `data.*` |
-| `yaml.d/logs.yml` | `server.logs` |
-| `yaml.d/metrics.yml` | `server.metrics` |
-| `yaml.d/notifications.yml` | `server.notifications` |
-| `yaml.d/tor.yml` | `server.tor`, top-level `tor` |
-| `yaml.d/i2p.yml` | `server.i2p` |
-| `yaml.d/maintenance.yml` | `server.maintenance`, scheduler and update settings |
+| `server.d/branding.yml` | `server.branding`, `server.seo`, `web.ui` |
+| `server.d/web.yml` | Other `web.*`, plus `server.cors`, `server.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, `server.i18n` |
+| `server.d/pages.yml` | `server.pages` |
+| `server.d/contact.yml` | `server.contact` |
+| `server.d/privacy.yml` | `server.privacy`, `server.compliance`, `server.tracking` |
+| `server.d/security.yml` | `server.security`, `server.rate_limit`, `server.geoip`, `server.limits`, `server.tokens`, `data.*` |
+| `server.d/logs.yml` | `server.logs` |
+| `server.d/metrics.yml` | `server.metrics` |
+| `server.d/notifications.yml` | `server.notifications` |
+| `server.d/tor.yml` | `server.tor`, top-level `tor` |
+| `server.d/i2p.yml` | `server.i2p` |
+| `server.d/maintenance.yml` | `server.maintenance`, scheduler and update settings |
 
 The built-in persistent scheduler registers `ssl_renewal`, `geoip_update`, `blocklist_update`, `security_cleanup`, `keyserver_retry`, `cve_update`, `update_check`, `token_cleanup`, `log_rotation`, `backup_daily`, `backup_hourly`, `disk_check`, `database_check`, `healthcheck_self`, `dataset_health`, and `maintenance_health`. `dataset_health` refreshes registered dataset checks every 60 seconds. `maintenance_health` checks recovery every 10 seconds and cannot be disabled or rescheduled; actual recovery attempts follow `server.maintenance.self_healing.retry_interval`. `database_check` probes both database handles at `server.notifications.database_error.check_interval`; the threshold and repeat interval control operator alerts. `keyserver_retry` checks durable keyserver retry state every 15 minutes and makes no network request until an attempt is due. Branding images refresh independently at startup and every 24 hours; this fixed interval is not a scheduler task or configuration option. A failed fetch leaves the previous cached image available. `tor_health` and `i2p_health` are registered only when their respective overlay services are enabled. Disabled GeoIP and blocklist features do not register their update tasks. Other configurable tasks use the schedule and enabled state under `server.scheduler.tasks`; each task also accepts a positive `timeout` (default `1h`) that sets its distributed lease to twice the timeout, with a 10-minute minimum. A configured task without a registered implementation is skipped.
-| `yaml.d/app.yml` | Project-specific and otherwise unassigned settings |
+| `server.d/app.yml` | Project-specific and otherwise unassigned settings |
 
-For example, use `yaml.d/i2p.yml` to keep overlay settings separate from the listener configuration:
+For example, use `server.d/i2p.yml` to keep overlay settings separate from the listener configuration:
 
 ```yaml
 server:
@@ -180,7 +182,7 @@ server:
 
 The supported I2P controls are `server.i2p.enabled`, `binary`, `sam_address`, `virtual_port`, `inbound_length`, `outbound_length`, `inbound_quantity`, `outbound_quantity`, `signature_type`, and `bootstrap_timeout`. I2P defaults off on a host or VM and on in a container; `--i2p`, `I2P_ENABLED`, and an explicit config value override that computed default, in that order. If enabled without a local `i2pd` process, Citylist may connect to the configured SAM bridge.
 
-Tor hidden service support starts automatically when a `tor` binary is available. Its settings belong in `yaml.d/tor.yml`; `use_network` controls only app-originated outbound HTTP requests. Tor and I2P use dedicated loopback backends and do not change the public listener.
+Tor hidden service support starts automatically when a `tor` binary is available. Its settings belong in `server.d/tor.yml`; `use_network` controls only app-originated outbound HTTP requests. Tor and I2P use dedicated loopback backends and do not change the public listener.
 
 ## Settings reference
 
@@ -272,7 +274,7 @@ The same handlers are mounted at `/api/{api_version}/server/metrics[/{service}]`
 | `web.headers.clear_site_data.execution_contexts` | `false` | Adds the disruptive `executionContexts` directive to configured clear-site-data responses and version-change purges. |
 | `web.headers.nel.*` | enabled, 30 days, all subdomains, `1.0` | Controls Network Error Logging report headers and the fraction of eligible network failures sampled. |
 
-`server.tracking` configures an optional browser analytics provider. Supported types include Google Analytics, Matomo/Piwik, Open Web Analytics, Fathom, Plausible, Umami, Simple Analytics, and Cloudflare Web Analytics. The provider-specific `id` and, where applicable, `url` are configured in `yaml.d/privacy.yml`. Tracking remains disabled unless the provider and analytics cookie category are enabled and the visitor grants analytics consent; GPC, CCPA opt-out, Tor, and I2P requests suppress it. The privacy page reports the configured provider. Provider requests leave the visitor’s browser when tracking is allowed.
+`server.tracking` configures an optional browser analytics provider. Supported types include Google Analytics, Matomo/Piwik, Open Web Analytics, Fathom, Plausible, Umami, Simple Analytics, and Cloudflare Web Analytics. The provider-specific `id` and, where applicable, `url` are configured in `server.d/privacy.yml`. Tracking remains disabled unless the provider and analytics cookie category are enabled and the visitor grants analytics consent; GPC, CCPA opt-out, Tor, and I2P requests suppress it. The privacy page reports the configured provider. Provider requests leave the visitor’s browser when tracking is allowed.
 
 | `server.privacy.consent.show_until_acknowledged` | `true` | Compatibility setting for the required consent banner; the banner remains mandatory until a valid consent choice is recorded. |
 | `server.privacy.consent.message`, `message_if_sold` | built-in notices | Main consent text selected according to `server.privacy.data.sold`; unchanged built-in values use the translated locale text. |

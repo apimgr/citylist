@@ -427,8 +427,15 @@ func collectSources(ctx context.Context, options Options, databasePath, sanitize
 	if err := add(options.ConfigFile, "config", "server.yml"); err != nil {
 		return nil, fmt.Errorf("backup config: %w", err)
 	}
+	dropinDir := filepath.Join(options.ConfigDir, "server.d")
+	if _, err := os.Lstat(dropinDir); os.IsNotExist(err) {
+		legacyDir := filepath.Join(options.ConfigDir, "yaml.d")
+		if _, legacyErr := os.Lstat(legacyDir); legacyErr == nil {
+			dropinDir = legacyDir
+		}
+	}
 	for _, item := range []struct{ source, archive string }{
-		{filepath.Join(options.ConfigDir, "yaml.d"), "yaml.d"},
+		{dropinDir, "server.d"},
 		{filepath.Join(options.ConfigDir, "assets"), "assets"},
 		{filepath.Join(options.ConfigDir, "security"), "security"},
 		{filepath.Join(options.ConfigDir, "template"), "template"},

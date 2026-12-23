@@ -11,7 +11,7 @@ func TestEnforcePrivatePathsSecuresExistingTrees(t *testing.T) {
 	configDir := filepath.Join(root, "config")
 	dataDir := filepath.Join(root, "data")
 	privateDirs := []string{
-		filepath.Join(configDir, "yaml.d"),
+		filepath.Join(configDir, "server.d"),
 		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"),
 		filepath.Join(configDir, "tor"),
@@ -66,7 +66,7 @@ func TestEnforcePrivatePathsCreatesMissingDirectories(t *testing.T) {
 	configDir := filepath.Join(root, "config")
 	dataDir := filepath.Join(root, "data")
 	privateDirs := []string{
-		filepath.Join(configDir, "yaml.d"),
+		filepath.Join(configDir, "server.d"),
 		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"),
 		filepath.Join(configDir, "tor"),

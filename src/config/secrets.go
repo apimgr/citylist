@@ -30,7 +30,7 @@ func webhookRoles(cfg *Config) []contactWebhookRole {
 	}
 }
 
-func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byte) (string, error) {
+func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byte, dnsImport *DNSKeyImport) (string, error) {
 	legacySecrets, err := extractLegacySecrets(mergedConfig)
 	if err != nil {
 		return "", fmt.Errorf("extract legacy configuration secrets: %w", err)
@@ -69,6 +69,14 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 	ssl := nestedMap(server, "ssl")
 	letsEncrypt := nestedMap(ssl, "letsencrypt")
 	dnsCredentials := nestedMap(letsEncrypt, "dns_credentials")
+	dnsCredentialsNeedsEncryption := false
+	dnsPathRemoved := false
+	_, dnsPathRemoved = dnsCredentials[dnsUpdateTSIGFileKey]
+	delete(dnsCredentials, dnsUpdateTSIGFileKey)
+	if cfg.Server.SSL.LetsEncrypt.DNSCredentials == nil {
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{}
+	}
+	delete(cfg.Server.SSL.LetsEncrypt.DNSCredentials, dnsUpdateTSIGFileKey)
 	metrics := nestedMap(server, "metrics")
 	metricsAuth := nestedMap(metrics, "auth")
 	metricsTokens := nestedMap(metricsAuth, "tokens")
@@ -240,10 +248,7 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 			return "", errors.New("server.security.encryption_key must be a base64-encoded 32-byte key with version 1")
 		}
 	}
-	dnsCredentialsNeedsEncryption := false
-	if cfg.Server.SSL.LetsEncrypt.DNSCredentials == nil {
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{}
-	}
+	dnsCredentialsNeedsEncryption = dnsPathRemoved
 	for name, storedValue := range dnsCredentials {
 		stored := stringValue(storedValue)
 		if stored == "" {
@@ -264,6 +269,9 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 		dnsCredentials[name] = encrypted
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = stored
 		dnsCredentialsNeedsEncryption = true
+	}
+	if dnsImport != nil {
+		dnsImport.apply(cfg, dnsCredentials)
 	}
 	for name, plain := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
 		if plain == "" {

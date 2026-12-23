@@ -44,7 +44,7 @@
       {{range .Commands}}
       <div class="code-block">
         <div class="code-header"><span class="code-lang">{{.Lang}}</span><button class="copy-btn" type="button" data-copy="true">{{t $.Lang "common.copy"}}</button></div>
-        <div class="code-content"><pre>{{.Command}}</pre></div>
+        <div class="code-content" tabindex="0"><pre>{{.Command}}</pre></div>
       </div>
       {{end}}
     </section>

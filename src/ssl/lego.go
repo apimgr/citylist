@@ -49,7 +49,8 @@ type storedLegoAccount struct {
 func newDNSProvider(name string, credentials map[string]string) (challenge.Provider, error) {
 	dnsEnvironmentMu.Lock()
 	defer dnsEnvironmentMu.Unlock()
-	previous := make(map[string]*string, len(credentials))
+	providerCredentials := dnsProviderEnvironment(credentials)
+	previous := make(map[string]*string, len(providerCredentials))
 	defer func() {
 		for key, value := range previous {
 			if value == nil {
@@ -59,7 +60,7 @@ func newDNSProvider(name string, credentials map[string]string) (challenge.Provi
 			}
 		}
 	}()
-	for key, value := range credentials {
+	for key, value := range providerCredentials {
 		if old, ok := os.LookupEnv(key); ok {
 			oldCopy := old
 			previous[key] = &oldCopy
@@ -71,6 +72,22 @@ func newDNSProvider(name string, credentials map[string]string) (challenge.Provi
 		}
 	}
 	return dns.NewDNSChallengeProviderByName(strings.ToLower(strings.TrimSpace(name)))
+}
+
+func dnsProviderEnvironment(credentials map[string]string) map[string]string {
+	providerCredentials := make(map[string]string, len(credentials))
+	for key, value := range credentials {
+		providerCredentials[key] = value
+	}
+	for key, value := range credentials {
+		if strings.HasPrefix(key, "RFC2136_") {
+			canonical := "DNSUPDATE_" + strings.TrimPrefix(key, "RFC2136_")
+			if _, exists := providerCredentials[canonical]; !exists {
+				providerCredentials[canonical] = value
+			}
+		}
+	}
+	return providerCredentials
 }
 
 func (m *Manager) validateDNSProvider() error {

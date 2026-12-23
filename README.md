@@ -12,6 +12,7 @@ Citylist is a public, read-only reference API and server-rendered web applicatio
 ## Features
 
 - Global city lookup by GeoNames ID, name, country, and coordinates.
+- The browser can request device location after the visitor selects “Use my location” to find nearby cities; coordinates are not retained or written to access logs.
 - United States ZIP lookup by postal code, city, state, and nearby coordinates.
 - Read-only REST, GraphQL, OpenAPI, and MCP interfaces.
 - Optional Tor hidden-service and I2P eepsite access, with operator-only Tor lifecycle and key maintenance through the local CLI.
@@ -84,7 +85,7 @@ Set `CITYLIST_SERVER_PRIMARY`, configure the server in the private CLI profile, 
 
 ## Configuration
 
-The server reads `server.yml`, ordered YAML files from `yaml.d/`, and sensitive values from `secrets.yml`. There is no web administration panel; edit configuration files directly. See the [configuration reference](docs/configuration.md) for settings, environment variables, paths, defaults, and reload behavior.
+The server reads `server.yml`, ordered YAML files from `server.d/`, and sensitive values from `secrets.yml`. There is no web administration panel; edit configuration files directly. See the [configuration reference](docs/configuration.md) for settings, environment variables, paths, defaults, and reload behavior.
 
 Common command-line overrides include `--port`, `--address`, `--config`, `--data`, `--cache`, `--log`, `--backup`, `--baseurl`, `--lang`, `--service`, `--maintenance`, and `--update`. Run `citylist --help` for the complete server command list.
 

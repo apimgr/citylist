@@ -25,6 +25,9 @@
   explicit debug value wins.
 - Apply maintenance and critical-error behavior with the specified safe
   degradation and operator guidance.
+- At system startup, allow only the documented DNS TSIG key-file path in the
+  narrow pre-drop read; parse the read-only key file in the root phase and
+  apply its values during full configuration load.
 - Keep port selection, server listeners, and reverse-proxy handling within
   PART 12's fixed rules. Do not invent fallback ports or configuration knobs.
 - Update examples and reference docs when a config contract changes.

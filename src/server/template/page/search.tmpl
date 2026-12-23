@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="{{asset (printf "%s/static/css/common.css" .BaseURL)}}">
   {{if .RuntimeCSSURL}}<link rel="stylesheet" href="{{.RuntimeCSSURL}}">{{end}}
     <link rel="stylesheet" href="{{asset (printf "%s/static/css/components.css" .BaseURL)}}">
+    <script src="{{asset (printf "%s/static/js/pages/search.js" .BaseURL)}}" defer></script>
 
 </head>
 <body>
@@ -22,7 +23,7 @@
                     <p>{{t .Lang "search.description"}}</p>
                 </header>
 
-                <form id="searchForm" class="stack" data-js-search-form action="{{.BaseURL}}/search" method="get"
+                <form id="searchForm" class="search-form stack" role="search" data-js-search-form action="{{.BaseURL}}/search" method="get"
                       data-city-label="{{t .Lang "search.city_name"}}"
                       data-zip-label="{{t .Lang "search.zip_code"}}"
                       data-city-placeholder="{{t .Lang "search.city_placeholder"}}"
@@ -39,6 +40,14 @@
                       data-city-error-detail="{{t .Lang "search.error_detail"}}"
                       data-zip-error="{{t .Lang "search.zip_invalid"}}"
                       data-zip-error-detail="{{t .Lang "search.zip_error_detail"}}"
+                      data-no-results-detail="{{tf .Lang "search.try_again" (dict "query" "{query}")}}"
+                      data-zip-found="{{t .Lang "search.zip_found"}}"
+                      data-cities-found-zero="{{tpf .Lang "plurals.cities_found" "zero"}}"
+                      data-cities-found-one="{{tpf .Lang "plurals.cities_found" "one"}}"
+                      data-cities-found-two="{{tpf .Lang "plurals.cities_found" "two"}}"
+                      data-cities-found-few="{{tpf .Lang "plurals.cities_found" "few"}}"
+                      data-cities-found-many="{{tpf .Lang "plurals.cities_found" "many"}}"
+                      data-cities-found-other="{{tpf .Lang "plurals.cities_found" "other"}}"
                       data-latitude-label="{{t .Lang "results.latitude"}}"
                       data-longitude-label="{{t .Lang "results.longitude"}}">
                     <div class="form-group">
@@ -51,10 +60,10 @@
                     <div class="form-group">
                         <label id="queryLabel" for="query">{{if eq .SearchType "zip"}}{{t .Lang "search.zip_code"}}{{else}}{{t .Lang "search.city_name"}}{{end}}</label>
                         <input
-                            type="text"
+                            type="search"
                             id="query"
                             name="q"
-                            class="input input-lg"
+                            class="input input-lg search-form-input"
                             placeholder="{{if eq .SearchType "zip"}}{{t .Lang "search.zip_placeholder"}}{{else}}{{t .Lang "search.city_placeholder"}}{{end}}"
                             required
                             {{if eq .SearchType "zip"}}inputmode="numeric" pattern="[0-9]{5}" maxlength="5"{{else}}minlength="2" maxlength="100"{{end}}
@@ -105,7 +114,7 @@
 
                 <section id="results" class="section-card stack" data-js-results{{if not .HasSearch}} hidden{{end}} aria-live="polite">
                     <header><h2 class="section-card-title">{{t .Lang "search.results"}}</h2>
-                        <span id="resultCount" data-js-result-count>{{if and .HasSearch (eq .SearchType "city")}}{{tp .Lang "plurals.cities_found" (len .Cities)}}{{end}}{{if .ZIPRecord}}{{t .Lang "search.zip_found"}}{{end}}</span></header>
+                        <p id="resultCount" class="text-muted" role="status" aria-live="polite" data-js-result-count>{{if and .HasSearch (eq .SearchType "city")}}{{tp .Lang "plurals.cities_found" (len .Cities)}}{{end}}{{if .ZIPRecord}}{{t .Lang "search.zip_found"}}{{end}}</p></header>
                     <div id="resultsList" class="grid" data-js-results-list>
                         {{range .Cities}}
                         <article class="section-card">
@@ -128,12 +137,32 @@
                         </article>
                         {{end}}
                     </div>
+                    <template data-js-city-result-template>
+                        <article class="section-card">
+                            <header><h3 data-js-city-name></h3><span class="badge badge-neutral" data-js-city-country></span></header>
+                            <dl class="info-list">
+                                <dt class="info-label">{{t .Lang "results.city_id"}}</dt><dd class="info-value" data-js-city-id></dd>
+                                <dt class="info-label">{{t .Lang "results.latitude"}}</dt><dd class="info-value" data-js-city-latitude></dd>
+                                <dt class="info-label">{{t .Lang "results.longitude"}}</dt><dd class="info-value" data-js-city-longitude></dd>
+                            </dl>
+                        </article>
+                    </template>
+                    <template data-js-zip-result-template>
+                        <article class="section-card">
+                            <header><h3 data-js-zip-city></h3><span class="badge badge-neutral" data-js-zip-state></span></header>
+                            <dl class="info-list">
+                                <dt class="info-label">{{t .Lang "search.zip_code"}}</dt><dd class="info-value" data-js-zip-code></dd>
+                                <dt class="info-label">{{t .Lang "results.latitude"}}</dt><dd class="info-value" data-js-zip-latitude></dd>
+                                <dt class="info-label">{{t .Lang "results.longitude"}}</dt><dd class="info-value" data-js-zip-longitude></dd>
+                            </dl>
+                        </article>
+                    </template>
                 </section>
 
                 <div id="emptyState" class="empty-state empty-state-lg" data-js-empty-state{{if or (not .HasSearch) .Cities .ZIPRecord .SearchError}} hidden{{end}}>
                     <span class="icon icon-xl" aria-hidden="true">🔍</span>
                     <h3 id="emptyStateTitle" class="empty-state-title" data-js-empty-title>{{if eq .SearchType "zip"}}{{t .Lang "search.no_zip_found"}}{{else}}{{t .Lang "search.no_results"}}{{end}}</h3>
-                    <p data-js-empty-description>{{t .Lang "search.try_again"}}</p>
+                    <p data-js-empty-description>{{tf .Lang "search.try_again" (dict "query" .Query)}}</p>
                 </div>
         </section>
     </main>

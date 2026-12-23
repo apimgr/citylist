@@ -17,6 +17,34 @@ import (
 	"time"
 )
 
+func TestDNSProviderEnvironmentAcceptsRFC2136Aliases(t *testing.T) {
+	credentials := map[string]string{
+		"RFC2136_NAMESERVER":        "ns.example.test:53",
+		"RFC2136_TSIG_KEY":          "legacy-key",
+		"RFC2136_TSIG_SECRET":       "legacy-secret",
+		"RFC2136_TSIG_ALGORITHM":    "hmac-sha512.",
+		"RFC2136_TSIG_GSS_PASSWORD": "legacy-password",
+		"DNSUPDATE_TSIG_KEY":        "canonical-key",
+	}
+	got := dnsProviderEnvironment(credentials)
+	for alias, canonical := range map[string]string{
+		"RFC2136_NAMESERVER":        "DNSUPDATE_NAMESERVER",
+		"RFC2136_TSIG_SECRET":       "DNSUPDATE_TSIG_SECRET",
+		"RFC2136_TSIG_ALGORITHM":    "DNSUPDATE_TSIG_ALGORITHM",
+		"RFC2136_TSIG_GSS_PASSWORD": "DNSUPDATE_TSIG_GSS_PASSWORD",
+	} {
+		if got[canonical] != credentials[alias] {
+			t.Errorf("%s maps to %q, want %q", alias, got[canonical], credentials[alias])
+		}
+	}
+	if got["DNSUPDATE_TSIG_KEY"] != "canonical-key" {
+		t.Fatalf("explicit DNSUPDATE value lost precedence: %q", got["DNSUPDATE_TSIG_KEY"])
+	}
+	if _, exists := credentials["DNSUPDATE_TSIG_SECRET"]; exists {
+		t.Fatal("alias normalization modified the stored credentials map")
+	}
+}
+
 func TestNewManager(t *testing.T) {
 	m := NewManager(Config{Enabled: true})
 	if m == nil {

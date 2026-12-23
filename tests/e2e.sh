@@ -29,11 +29,11 @@ random_suffix() {
 app_container_name="citylist-$suffix"
 cache_container="citylist-$(random_suffix)"
 mkdir -p "$volume_dir/config" "$volume_dir/data" "$artifact_dir"
-mkdir -p "$volume_dir/config/citylist/yaml.d"
+mkdir -p "$volume_dir/config/citylist/server.d"
 chmod 700 "$volume_dir"
 # The service drops privileges after startup, so it must traverse the mounted roots.
 chmod 711 "$volume_dir/config" "$volume_dir/data"
-cat >"$volume_dir/config/citylist/yaml.d/security.yml" <<'EOF'
+cat >"$volume_dir/config/citylist/server.d/security.yml" <<'EOF'
 server:
   rate_limit:
     read: {requests: 10000, window: 60}

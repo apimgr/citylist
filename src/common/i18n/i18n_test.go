@@ -171,6 +171,18 @@ func TestTranslatePlural(t *testing.T) {
 	}
 }
 
+func TestTranslatePluralTemplate(t *testing.T) {
+	if got := TranslatePluralTemplate("en", "plurals.cities_found", "one"); got != "{count} city found" {
+		t.Fatalf("English singular template = %q", got)
+	}
+	if got := TranslatePluralTemplate("ar", "plurals.cities_found", "two"); got != "تم العثور على مدينتين" {
+		t.Fatalf("Arabic dual template = %q", got)
+	}
+	if got := TranslatePluralTemplate("en", "plurals.cities_found", "missing"); got != "{count} cities found" {
+		t.Fatalf("missing plural category fallback = %q", got)
+	}
+}
+
 func TestLanguageSelectionAndCookie(t *testing.T) {
 	tests := []struct {
 		name          string

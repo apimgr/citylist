@@ -621,10 +621,8 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 	}
 	if s.publicOfflineCacheEligible(r, "public-page.tmpl", nil) {
 		w.Header().Set("X-Offline-Cache", "public")
-		variant, _ := json.Marshal(map[string]string{
-			"theme": themePreference(r), "lang": i18n.LangFromRequest(r), "consent": requestCookieValue(r, "cookie_consent"),
-		})
-		w.Header().Set("X-Offline-Variant", base64.RawURLEncoding.EncodeToString(variant))
+		w.Header().Set("Vary", "Cookie, Accept-Language")
+		w.Header().Set("X-Offline-Variant", offlineVariant(r))
 	}
 	writeHTMLResponse(w, r, http.StatusOK, []byte(shared))
 }

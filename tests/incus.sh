@@ -154,11 +154,11 @@ check "service account exists" getent passwd "$INTERNAL_NAME"
 SERVICE_PID=$(svc_pid)
 check "server runs as the service account after the privilege drop" bash -c 'test "$1" -gt 1 && test "$(stat -c %U "/proc/$1")" = "$2"' _ "$SERVICE_PID" "$INTERNAL_NAME"
 
-mkdir -p "${CONF_ROOT}/yaml.d"
-printf 'server:\n  rate_limit:\n    read:\n      requests: 1000\n    write:\n      requests: 1000\n    health:\n      requests: 1000\n    global_burst: 2000\n' > "${CONF_ROOT}/yaml.d/zz-test-rate-limit.yml"
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/zz-test-rate-limit.yml"
-chmod 0700 "${CONF_ROOT}/yaml.d"
-chmod 0600 "${CONF_ROOT}/yaml.d/zz-test-rate-limit.yml"
+mkdir -p "${CONF_ROOT}/server.d"
+printf 'server:\n  rate_limit:\n    read:\n      requests: 1000\n    write:\n      requests: 1000\n    health:\n      requests: 1000\n    global_burst: 2000\n' > "${CONF_ROOT}/server.d/zz-test-rate-limit.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/zz-test-rate-limit.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/zz-test-rate-limit.yml"
 
 echo "=== [$INIT_MODE] Service restart ==="
 OLD_PID=$(svc_pid)
@@ -495,11 +495,11 @@ check "server.yml is 0600 after start" test "$(stat -c %a "${CONF_ROOT}/server.y
 check "features.i2p.enabled is false by default in a system container" test "$(overlay i2p enabled)" = "false"
 check "features.i2p.status is disabled by default" test "$(overlay i2p status)" = "disabled"
 check "checks.i2p is omitted by default" test "$(healthz | jq '(.checks | has("i2p"))')" = "false"
-mkdir -p "${CONF_ROOT}/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
-chmod 0700 "${CONF_ROOT}/yaml.d"
-chmod 0600 "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
+mkdir -p "${CONF_ROOT}/server.d"
+printf 'server:\n  i2p:\n    enabled: true\n' > "${CONF_ROOT}/server.d/zz-50-i2p.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/zz-50-i2p.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/zz-50-i2p.yml"
 ${PROJECT_NAME} --service restart
 wait_for 60 healthz_up
 check "features.i2p.enabled is true after explicit opt-in" test "$(overlay i2p enabled)" = "true"
@@ -522,23 +522,23 @@ fi
 if healthz | grep -Eq '/(etc|var|home|config|data)/'; then fail "health response leaks a filesystem path"; else pass "health response carries no filesystem path"; fi
 
 echo "=== [$INIT_MODE] I2P opt-out (an explicit config value disables it) ==="
-printf 'server:\n  i2p:\n    enabled: false\n' > "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
-chmod 0700 "${CONF_ROOT}/yaml.d"
-chmod 0600 "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
+printf 'server:\n  i2p:\n    enabled: false\n' > "${CONF_ROOT}/server.d/zz-50-i2p.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/zz-50-i2p.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/zz-50-i2p.yml"
 ${PROJECT_NAME} --service restart
 wait_for 60 healthz_up
 check "features.i2p.enabled is false after opt-out" test "$(overlay i2p enabled)" = "false"
 check "status is disabled after opt-out" test "$(overlay i2p status)" = "disabled"
 check "checks.i2p is omitted after opt-out" test "$(healthz | jq '(.checks | has("i2p"))')" = "false"
-rm -f "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
+rm -f "${CONF_ROOT}/server.d/zz-50-i2p.yml"
 ${PROJECT_NAME} --service restart
 wait_for 60 healthz_up
 
 echo "=== [$INIT_MODE] I2P missing provider (default on, no i2pd: disabled, never an error) ==="
-printf 'server:\n  i2p:\n    enabled: true\n' > "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
-chmod 0600 "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
+printf 'server:\n  i2p:\n    enabled: true\n' > "${CONF_ROOT}/server.d/zz-50-i2p.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d/zz-50-i2p.yml"
+chmod 0600 "${CONF_ROOT}/server.d/zz-50-i2p.yml"
 I2PD_BIN=$(command -v i2pd)
 mv "$I2PD_BIN" "${I2PD_BIN}.hidden"
 ${PROJECT_NAME} --service restart
@@ -548,7 +548,7 @@ check "status is disabled" test "$(overlay i2p status)" = "disabled"
 check "provider is none" test "$(overlay i2p provider)" = "none"
 check "checks.i2p is omitted" test "$(healthz | jq '(.checks | has("i2p"))')" = "false"
 mv "${I2PD_BIN}.hidden" "$I2PD_BIN"
-rm -f "${CONF_ROOT}/yaml.d/zz-50-i2p.yml"
+rm -f "${CONF_ROOT}/server.d/zz-50-i2p.yml"
 ${PROJECT_NAME} --service restart
 wait_for 60 healthz_up
 

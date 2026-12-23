@@ -9,8 +9,12 @@ import (
 
 // EnforcePrivatePaths creates credential-bearing paths and secures them before configuration is read.
 func EnforcePrivatePaths(configDir, dataDir string) error {
+	dropinDir := activeConfigDropinDir(configDir)
+	if resolved, err := filepath.EvalSymlinks(dropinDir); err == nil {
+		dropinDir = resolved
+	}
 	privateDirs := []string{
-		filepath.Join(configDir, "yaml.d"),
+		dropinDir,
 		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"),
 		filepath.Join(configDir, "tor"),
@@ -79,4 +83,21 @@ func EnforcePrivatePaths(configDir, dataDir string) error {
 		}
 	}
 	return nil
+}
+
+func activeConfigDropinDir(configDir string) string {
+	serverDir := filepath.Join(configDir, "server.d")
+	legacyDir := filepath.Join(configDir, "yaml.d")
+	_, serverErr := os.Lstat(serverDir)
+	_, legacyErr := os.Lstat(legacyDir)
+	if serverErr == nil {
+		return serverDir
+	}
+	if legacyErr == nil {
+		if err := os.Rename(legacyDir, serverDir); err == nil {
+			return serverDir
+		}
+		return legacyDir
+	}
+	return serverDir
 }

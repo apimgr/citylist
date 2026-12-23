@@ -45,7 +45,7 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 				hasContainer = true
 			}
 			if match := pageClassPattern.FindStringSubmatch(className); len(match) == 2 {
-			width = "container-" + match[1]
+				width = "container-" + match[1]
 				hasWidth = true
 			}
 		}
@@ -88,12 +88,17 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 	}
 	buildDate, buildDateISO := localizedTimestamp(r, s.buildDate, lang)
 	torAddress, i2pAddress := s.publishedOverlayAddresses()
+	variantValue := ""
+	if s.publicOfflineCacheEligible(r, "public-page.tmpl", nil) {
+		variantValue = offlineVariant(r)
+	}
 	offlineJSON, _ := json.Marshal(map[string]string{
 		"lang": lang, "dir": i18n.Direction(lang),
-		"title":   i18n.Translate(lang, "offline.title"),
-		"heading": i18n.Translate(lang, "offline.heading"),
-		"message": i18n.Translate(lang, "offline.message"),
-		"reload":  i18n.Translate(lang, "offline.reload"),
+		"title":       i18n.Translate(lang, "offline.title"),
+		"heading":     i18n.Translate(lang, "offline.heading"),
+		"message":     i18n.Translate(lang, "offline.message"),
+		"unavailable": i18n.Translate(lang, "offline.unavailable"),
+		"reload":      i18n.Translate(lang, "offline.reload"),
 	})
 	values := map[string]interface{}{
 		"Head": template.HTML(head), "MainClass": mainClass, "MainContent": template.HTML(mainContent), "PageScripts": template.HTML(scripts.String()),
@@ -101,11 +106,12 @@ func (s *Server) applySharedPageShell(r *http.Request, rendered string, data map
 		"BrandTitle": s.brandTitle(), "LogoURL": s.imageURL("logo", r), "CurrentPath": r.URL.Path, "CSRFToken": data["CSRFToken"],
 		"LanguageName": languageName, "Version": s.version, "BuildDate": buildDate, "BuildDateISO": buildDateISO, "TorAddress": torAddress, "I2PAddress": i2pAddress,
 		"BuildStamp": AssetStamp(),
-		"ReturnTo": returnTo, "NextTheme": nextTheme(themePreference(r)), "TrackingNoscript": data["TrackingNoscript"],
+		"ReturnTo":   returnTo, "NextTheme": nextTheme(themePreference(r)), "TrackingNoscript": data["TrackingNoscript"],
 		"ToastDuration": s.cfg.Server.Notifications.WebUI.Duration, "ToastWarningDuration": s.cfg.Server.Notifications.WebUI.WarningDuration,
 		"SiteBanners": data["SiteBanners"], "ConsentBanner": data["ConsentBanner"],
 		"IsPreferencesPage": r.URL.Path == "/server/preferences",
 		"OfflineStrings":    template.JS(offlineJSON),
+		"OfflineVariant":    variantValue,
 	}
 	var output strings.Builder
 	page, err := sharedPageShell.Clone()

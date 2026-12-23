@@ -87,7 +87,7 @@
       "no_results": "No cities found",
       "no_zip_found": "No ZIP code found",
       "zip_found": "ZIP code found",
-      "try_again": "Try another search term or check the spelling.",
+      "try_again": "No results for “{query}”. Try another search term or check the spelling.",
       "query_invalid": "Search text must contain between 2 and 100 characters.",
       "country_invalid": "Country code must contain two letters.",
       "limit_invalid": "Results limit must be between 1 and 100.",
@@ -971,7 +971,7 @@
         "data_sold": "Data may be shared with or sold to third parties as described below.",
         "data_not_sold": "The service does not sell personal data.",
         "collection_title": "Data collection",
-        "collection": "We collect only information needed to provide and protect the service. With analytics consent, this can include pages visited, features used, browser and device information, and approximate country or region inferred from an IP address, never precise location. Technical information includes IP addresses for security and abuse prevention and token identifiers stored as hashes. City and ZIP records are public reference data. Contact submissions may include your name, email address, and message; security reports and contact details are encrypted for follow-up. We do not collect payment information unless the service explicitly requires it, precise location, or data from other websites or apps.",
+        "collection": "We collect only information needed to provide and protect the service. With analytics consent, this can include pages visited, features used, browser and device information, and approximate country or region inferred from an IP address. If you choose Use my location, your browser sends device coordinates to find nearby cities; the server does not retain or log those coordinates. Technical information includes IP addresses for security and abuse prevention and token identifiers stored as hashes. City and ZIP records are public reference data. Contact submissions may include your name, email address, and message; security reports and contact details are encrypted for follow-up. We do not collect payment information unless the service explicitly requires it or data from other websites or apps.",
         "usage_title": "Data use",
         "usage_not_sold": "We use data to provide the service and answer lookups, improve performance and fix bugs, prevent abuse and protect the service, and communicate service updates or security alerts. Product news is sent only with consent. We never sell data or use it for targeted advertising, and we do not share it without explicit consent except when required by law.",
         "usage_sold": "We use data to provide the service and answer lookups, improve performance and fix bugs, prevent abuse and protect the service, and communicate service updates or security alerts. Product news is sent only with consent. Data may also be shared with or sold to third parties for the purposes described in the disclosures below. You can record a sale opt-out below and request deletion through the privacy contact; see Your Rights for details.",
@@ -1055,6 +1055,7 @@
       "title": "Offline",
       "heading": "You are offline",
       "message": "This page could not be loaded and no cached copy is available. Check your connection and try again.",
+      "unavailable": "The site did not respond.",
       "reload": "Reload"
     },
     "api_info": {

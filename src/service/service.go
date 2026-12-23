@@ -267,7 +267,7 @@ func PrepareSystemRuntime(raw Options, databaseDir string) error {
 	if databaseDir != "" {
 		general = append(general, databaseDir)
 	}
-	private := []string{filepath.Join(options.DataDir, "security"), filepath.Join(options.ConfigDir, "assets"), filepath.Join(options.ConfigDir, "ssl"), filepath.Join(options.ConfigDir, "tor"), filepath.Join(options.ConfigDir, "i2p"), filepath.Join(options.ConfigDir, "yaml.d"), filepath.Join(options.DataDir, "tor"), filepath.Join(options.DataDir, "i2p")}
+	private := []string{filepath.Join(options.DataDir, "security"), filepath.Join(options.ConfigDir, "server.d"), filepath.Join(options.ConfigDir, "assets"), filepath.Join(options.ConfigDir, "ssl"), filepath.Join(options.ConfigDir, "tor"), filepath.Join(options.ConfigDir, "i2p"), filepath.Join(options.DataDir, "tor"), filepath.Join(options.DataDir, "i2p")}
 	for _, directory := range general {
 		if err := os.MkdirAll(directory, 0755); err != nil {
 			return serviceError(options.Language, "service.errors.create_directory", map[string]string{"path": directory}, err)

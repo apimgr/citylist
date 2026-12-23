@@ -377,6 +377,13 @@ func TestDirectHTMLPageGetsBuildCacheHeaders(t *testing.T) {
 	if rec.Header().Get("X-Offline-Cache") != "public" || rec.Header().Get("X-Offline-Variant") == "" {
 		t.Errorf("public about page offline headers = cache %q variant %q", rec.Header().Get("X-Offline-Cache"), rec.Header().Get("X-Offline-Variant"))
 	}
+	variant := rec.Header().Get("X-Offline-Variant")
+	if got := rec.Header().Get("Vary"); got != "Cookie, Accept-Language" {
+		t.Errorf("public about page Vary = %q, want Cookie, Accept-Language", got)
+	}
+	if !strings.Contains(rec.Body.String(), `name="offline-variant" content="`+variant+`"`) {
+		t.Errorf("public about page does not expose its matching offline variant %q", variant)
+	}
 	found := false
 	for _, cookie := range rec.Result().Cookies() {
 		if cookie.Name == "citylist_build" && cookie.Value == AssetStamp() && cookie.Secure && cookie.SameSite == http.SameSiteLaxMode {
@@ -391,8 +398,8 @@ func TestDirectHTMLPageGetsBuildCacheHeaders(t *testing.T) {
 		t.Errorf("API X-Build = %q, want %q", got, AssetStamp())
 	}
 	private := doRequest(t, testServer(t), http.MethodGet, "/server/preferences/tokens", nil)
-	if private.Header().Get("X-Offline-Cache") != "" {
-		t.Error("token page was marked for public offline caching")
+	if private.Header().Get("X-Offline-Cache") != "" || private.Header().Get("X-Offline-Variant") != "" || strings.Contains(private.Body.String(), `name="offline-variant"`) {
+		t.Error("token page exposed public offline cache metadata")
 	}
 }
 
@@ -1525,6 +1532,43 @@ func TestHandleCoordinatesPage(t *testing.T) {
 	}
 }
 
+func TestCoordinatesPageAndScriptUseConfiguredAPIBase(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.APIVersion = "v2"
+	s := testServerWithConfig(t, cfg)
+	page := doRequest(t, s, http.MethodGet, "/coordinates", nil)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="api-base" content="/api/v2"`) {
+		t.Fatalf("coordinates page did not render configured API base: status=%d body=%s", page.Code, page.Body.String())
+	}
+	if !strings.Contains(page.Header().Get("Permissions-Policy"), "geolocation=(self)") {
+		t.Fatal("declared geolocation feature is not enabled for this origin")
+	}
+	if strings.Count(page.Body.String(), "/static/js/pages/coordinates.js") != 1 {
+		t.Fatal("coordinates page must load its scoped script exactly once")
+	}
+	searchPage := doRequest(t, s, http.MethodGet, "/search", nil)
+	if searchPage.Code != http.StatusOK || strings.Count(searchPage.Body.String(), "/static/js/pages/search.js") != 1 {
+		t.Fatalf("search page must load its scoped script exactly once: status=%d", searchPage.Code)
+	}
+
+	script, err := staticFS.ReadFile("static/js/pages/search.js")
+	if err != nil {
+		t.Fatalf("read app script: %v", err)
+	}
+	if !strings.Contains(string(script), `document.querySelector('meta[name="api-base"]')`) || strings.Contains(string(script), "/api/v1") {
+		t.Fatal("search scripts do not use the configured API base")
+	}
+	coordinatesScript, err := staticFS.ReadFile("static/js/pages/coordinates.js")
+	if err != nil {
+		t.Fatalf("read coordinates script: %v", err)
+	}
+	for name, source := range map[string]string{"search": string(script), "coordinates": string(coordinatesScript)} {
+		if strings.Contains(source, ".innerHTML") || strings.Contains(source, "insertAdjacentHTML") {
+			t.Fatalf("%s script builds result markup through an HTML sink", name)
+		}
+	}
+}
+
 func TestDataPagesNegotiateJSON(t *testing.T) {
 	s := testServer(t)
 	for _, path := range []string{"/", "/search?q=London", "/coordinates?lat=51.5&lon=-0.1"} {
@@ -1538,6 +1582,20 @@ func TestDataPagesNegotiateJSON(t *testing.T) {
 		var response APIResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || !response.Success {
 			t.Errorf("GET %s JSON = %s, want successful API envelope (error: %v)", path, rec.Body.String(), err)
+		}
+	}
+}
+
+func TestBuildPermissionsPolicyUsesDeclaredFeatures(t *testing.T) {
+	got := buildPermissionsPolicy(map[string]bool{"uses_geolocation": true})
+	for _, required := range []string{"geolocation=(self)", "camera=()", "autoplay=(self)", "publickey-credentials-get=(self)"} {
+		if !strings.Contains(got, required) {
+			t.Errorf("Permissions-Policy %q is missing %q", got, required)
+		}
+	}
+	for _, forbidden := range []string{"attribution-reporting", "browsing-topics"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Permissions-Policy %q contains unsupported feature %q", got, forbidden)
 		}
 	}
 }
@@ -1654,7 +1712,7 @@ func TestHandleServiceWorker(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	for _, required := range []string{"components.css", "public.css", "citylist-offline-strings", "offline-strings.json", "strings.reload", "X-Offline-Cache", "__citylist_theme", "__citylist_lang", "__citylist_consent", "NAV_TIMEOUT_MS", "status: 503", "status: 504"} {
+	for _, required := range []string{"components.css", "public.css", "citylist-offline-strings", "offline-strings.json", "strings.reload", "X-Offline-Cache", "OFFLINE_VARIANT", "__offline/", "current-variant", "fetchNavigation", "NAV_TIMEOUT_MS", "status: 503", "status: 504"} {
 		if !strings.Contains(rec.Body.String(), required) {
 			t.Errorf("service worker is missing %q", required)
 		}
@@ -1755,6 +1813,46 @@ func TestFaviconRoute(t *testing.T) {
 	}
 }
 
+func TestSitemapChildRouteMatcherAndMethods(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want bool
+	}{
+		{path: "/sitemap-1.xml", want: true},
+		{path: "/sitemap-20.xml", want: true},
+		{path: "/sitemap-0.xml"},
+		{path: "/sitemap-01.xml"},
+		{path: "/sitemap-x.xml"},
+		{path: "/sitemap.xml"},
+	} {
+		if got := isSitemapChildPath(test.path); got != test.want {
+			t.Errorf("isSitemapChildPath(%q) = %t, want %t", test.path, got, test.want)
+		}
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Server.SEO.Sitemap.MaxURLs = 1
+	s := testServerWithConfig(t, cfg)
+	index := doRequest(t, s, http.MethodGet, "/sitemap.xml", nil)
+	if index.Code != http.StatusOK || !strings.Contains(index.Body.String(), "<sitemapindex") || !strings.Contains(index.Body.String(), "/sitemap-1.xml") {
+		t.Fatalf("large sitemap did not render an index: status=%d body=%s", index.Code, index.Body.String())
+	}
+	first := doRequest(t, s, http.MethodGet, "/sitemap-1.xml", nil)
+	if first.Code != http.StatusOK || strings.Count(first.Body.String(), "<url>") != 1 {
+		t.Fatalf("first sitemap part = %d with %d URLs; want 200 with one URL", first.Code, strings.Count(first.Body.String(), "<url>"))
+	}
+	missing := doRequest(t, s, http.MethodGet, "/sitemap-20.xml", nil)
+	if missing.Code != http.StatusNotFound {
+		t.Errorf("out-of-range sitemap part = %d, want 404", missing.Code)
+	}
+	for _, method := range []string{http.MethodHead, http.MethodPost} {
+		response := doRequest(t, s, method, "/sitemap-1.xml", nil)
+		if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
+			t.Errorf("%s /sitemap-1.xml = %d, Allow %q; want 405, GET", method, response.Code, response.Header().Get("Allow"))
+		}
+	}
+}
+
 func TestSitemapListsOnlyRegisteredPublicPagesAllowedByRobots(t *testing.T) {
 	s := testServer(t)
 	rec := doRequest(t, s, http.MethodGet, "/sitemap.xml", nil)
@@ -1783,11 +1881,12 @@ func TestSitemapHonorsConfiguredLimitAndImageInclusion(t *testing.T) {
 	cfg.Server.SEO.Sitemap.IncludeImages = true
 	s := testServerWithConfig(t, cfg)
 	rec := doRequest(t, s, http.MethodGet, "/sitemap.xml", nil)
-	if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), "<url>") != 1 {
-		t.Fatalf("sitemap did not honor max_urls=1: status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<sitemapindex") || strings.Count(rec.Body.String(), "<sitemap>") < 1 {
+		t.Fatalf("sitemap did not split at max_urls=1: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\"") || !strings.Contains(rec.Body.String(), "<image:loc>") {
-		t.Fatalf("sitemap did not include configured image URLs: %s", rec.Body.String())
+	child := doRequest(t, s, http.MethodGet, "/sitemap-1.xml", nil)
+	if !strings.Contains(child.Body.String(), "xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\"") || !strings.Contains(child.Body.String(), "<image:loc>") {
+		t.Fatalf("sitemap part did not include configured image URLs: %s", child.Body.String())
 	}
 }
 

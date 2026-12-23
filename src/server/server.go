@@ -83,6 +83,7 @@ var (
 // Server represents the HTTP server
 type Server struct {
 	router                  *chi.Mux
+	permissionsPolicy       string
 	configMu                sync.RWMutex
 	citySvc                 *cities.Service
 	zipSvc                  *zipcodes.Service
@@ -280,21 +281,21 @@ type APIResponse struct {
 }
 
 type HealthResponse struct {
-	Project        HealthProject  `json:"project"`
-	Status         string         `json:"status"`
-	PendingRestart bool           `json:"pending_restart,omitempty"`
-	RestartReason  []string       `json:"restart_reason,omitempty"`
-	DegradedReasons []string      `json:"degraded_reasons,omitempty"`
-	Maintenance    *Maintenance   `json:"maintenance,omitempty"`
-	Version        string         `json:"version"`
-	GoVersion      string         `json:"go_version"`
-	Build          HealthBuild    `json:"build"`
-	Uptime         string         `json:"uptime"`
-	Mode           string         `json:"mode"`
-	Timestamp      time.Time      `json:"timestamp"`
-	Features       HealthFeatures `json:"features"`
-	Checks         HealthChecks   `json:"checks"`
-	Stats          HealthStats    `json:"stats"`
+	Project         HealthProject  `json:"project"`
+	Status          string         `json:"status"`
+	PendingRestart  bool           `json:"pending_restart,omitempty"`
+	RestartReason   []string       `json:"restart_reason,omitempty"`
+	DegradedReasons []string       `json:"degraded_reasons,omitempty"`
+	Maintenance     *Maintenance   `json:"maintenance,omitempty"`
+	Version         string         `json:"version"`
+	GoVersion       string         `json:"go_version"`
+	Build           HealthBuild    `json:"build"`
+	Uptime          string         `json:"uptime"`
+	Mode            string         `json:"mode"`
+	Timestamp       time.Time      `json:"timestamp"`
+	Features        HealthFeatures `json:"features"`
+	Checks          HealthChecks   `json:"checks"`
+	Stats           HealthStats    `json:"stats"`
 }
 
 type HealthProject struct {
@@ -476,6 +477,7 @@ func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 	}
 	s := &Server{
 		router:            chi.NewRouter(),
+		permissionsPolicy: buildPermissionsPolicy(map[string]bool{"uses_geolocation": true}),
 		citySvc:           citySvc,
 		zipSvc:            zipSvc,
 		store:             store,
@@ -501,6 +503,28 @@ func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 	s.refreshTrustedProxies(true)
 	s.setupRoutes()
 	return s
+}
+
+func buildPermissionsPolicy(declared map[string]bool) string {
+	locked := []string{
+		"accelerometer", "camera", "display-capture", "geolocation", "gyroscope", "hid", "idle-detection",
+		"magnetometer", "microphone", "midi", "screen-wake-lock", "serial", "usb", "xr-spatial-tracking",
+	}
+	usedBySpec := []string{
+		"autoplay", "encrypted-media", "fullscreen", "payment", "picture-in-picture", "publickey-credentials-get", "storage-access",
+	}
+	parts := make([]string, 0, len(locked)+len(usedBySpec))
+	for _, feature := range locked {
+		value := "()"
+		if declared["uses_"+strings.ReplaceAll(feature, "-", "_")] {
+			value = "(self)"
+		}
+		parts = append(parts, feature+"="+value)
+	}
+	for _, feature := range usedBySpec {
+		parts = append(parts, feature+"=(self)")
+	}
+	return strings.Join(parts, ", ")
 }
 
 // Router returns the HTTP router
@@ -923,11 +947,16 @@ func (s *Server) setupRoutes() {
 	}))
 	r.Use(s.maintenanceMiddleware)
 	r.Use(s.secFetchMiddleware)
+	r.Use(s.sitemapChildMethodMiddleware)
 	r.Use(s.csrfMiddleware)
 	r.Use(s.debugAuthMiddleware)
 	r.Use(s.debugMiddleware)
 	s.registerDebugRoutes(r)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if isSitemapChildPath(r.URL.Path) {
+			s.handleSitemapChild(w, r)
+			return
+		}
 		s.renderError(w, r, http.StatusNotFound, i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
 	})
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
@@ -1568,7 +1597,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		if value := strings.ToLower(strings.TrimSpace(headers.DNSPrefetchControl)); value == "on" || value == "off" {
 			w.Header().Set("X-DNS-Prefetch-Control", value)
 		}
-		w.Header().Set("Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=(), autoplay=(self), encrypted-media=(self), fullscreen=(self), payment=(self), picture-in-picture=(self), publickey-credentials-get=(self), storage-access=(self)")
+		w.Header().Set("Permissions-Policy", s.permissionsPolicy)
 		s.applyReportingHeaders(w, r)
 		if s.requestUsesHTTPS(r) && s.cfg.Web.HSTS.Enabled && s.cfg.Web.HSTS.MaxAgeSeconds > 0 {
 			value := fmt.Sprintf("max-age=%d", s.cfg.Web.HSTS.MaxAgeSeconds)
@@ -2031,7 +2060,7 @@ func healthFrontendText(r *http.Request, response HealthResponse, lang string) s
 	fmt.Fprintf(&output, "%s - %s\n\n%s: %s\n%s%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s\n  %s: %s\n  %s: %s\n\n%s\n",
 		response.Project.Name, response.Project.Tagline,
 		i18n.Translate(lang, "health.status"), healthValueText(lang, response.Status), healthDegradedReasonsText(response),
-		 i18n.Translate(lang, "health.version"), response.Version,
+		i18n.Translate(lang, "health.version"), response.Version,
 		i18n.Translate(lang, "health.build"), response.Build.Commit, buildDate,
 		i18n.Translate(lang, "health.go_version"), response.GoVersion,
 		i18n.Translate(lang, "health.uptime"), humanDuration(uptimeDuration(response.Uptime), lang),
@@ -2632,6 +2661,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, name string,
 		"t":                i18n.Translate,
 		"tf":               i18n.TranslateFormat,
 		"tp":               i18n.TranslatePlural,
+		"tpf":              i18n.TranslatePluralTemplate,
 		"asset":            assetURL,
 		"operatorHTML":     func(pageName string) template.HTML { return s.operatorHTML(r, pageName) },
 		"trackingScript":   func() template.HTML { return s.trackingScript(r) },
@@ -2663,12 +2693,20 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, name string,
 	}
 	if s.publicOfflineCacheEligible(r, name, data) {
 		w.Header().Set("X-Offline-Cache", "public")
-		variant, _ := json.Marshal(map[string]string{
-			"theme": themePreference(r), "lang": i18n.LangFromRequest(r), "consent": requestCookieValue(r, "cookie_consent"),
-		})
-		w.Header().Set("X-Offline-Variant", base64.RawURLEncoding.EncodeToString(variant))
+		w.Header().Set("Vary", "Cookie, Accept-Language")
+		w.Header().Set("X-Offline-Variant", offlineVariant(r))
 	}
 	writeHTMLResponse(w, r, http.StatusOK, []byte(shared))
+}
+
+func offlineVariant(r *http.Request) string {
+	consent := requestCookieValue(r, "cookie_consent")
+	if consent == "" {
+		consent = "none"
+	} else {
+		consent = base64.RawURLEncoding.EncodeToString([]byte(consent))
+	}
+	return themePreference(r) + "." + i18n.LangFromRequest(r) + "." + consent
 }
 
 func requestCookieValue(r *http.Request, name string) string {
@@ -2847,7 +2885,9 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 	sw := `const BASE = ` + string(baseURL) + `;
 const CACHE_VERSION = ` + string(stamp) + `;
 const CACHE_NAME = "citylist-cache-" + CACHE_VERSION;
-let OFFLINE_VARIANT = { theme: "dark", lang: "en", consent: "" };
+const BASE_PATH = new URL(BASE, self.location.origin).pathname.replace(/\/$/, "");
+const VARIANT_KEY = BASE_PATH + "/__offline/current-variant";
+const validVariant = value => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
 const PRECACHE_ASSETS = [
   BASE + "/static/css/common.css?v=" + encodeURIComponent(CACHE_VERSION),
   BASE + "/static/css/components.css?v=" + encodeURIComponent(CACHE_VERSION),
@@ -2869,31 +2909,23 @@ self.addEventListener("activate", (event) => {
 });
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
-  if (event.data?.type === "CITYLIST_VARIANT") {
-    const variant = event.data.variant || {};
-    OFFLINE_VARIANT = {
-      theme: String(variant.theme || "dark").slice(0, 16),
-      lang: String(variant.lang || "en").slice(0, 32),
-      consent: String(variant.consent || "").slice(0, 128)
-    };
+  if (event.data?.type === "OFFLINE_VARIANT" && validVariant(event.data.variant || "")) {
+    event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(VARIANT_KEY, new Response(event.data.variant))));
   }
 });
-function navigationCacheKey(request, variant = OFFLINE_VARIANT) {
+function navigationCacheKey(request, variant) {
   const url = new URL(request.url);
-  url.searchParams.set("__citylist_theme", variant.theme || "dark");
-  url.searchParams.set("__citylist_lang", variant.lang || "en");
-  url.searchParams.set("__citylist_consent", variant.consent || "");
-  return new Request(url.href, { method: "GET", headers: request.headers });
+  return new Request(BASE_PATH + "/__offline/" + variant + url.pathname.slice(BASE_PATH.length) + url.search, { headers: request.headers });
 }
 async function deleteNavigationCache(request) {
   const cache = await caches.open(CACHE_NAME);
   const target = new URL(request.url);
   for (const key of await cache.keys()) {
-    const candidate = new URL(key.url);
-    candidate.searchParams.delete("__citylist_theme");
-    candidate.searchParams.delete("__citylist_lang");
-    candidate.searchParams.delete("__citylist_consent");
-    if (candidate.href === target.href) await cache.delete(key);
+    const path = new URL(key.url).pathname + new URL(key.url).search;
+    if (!path.startsWith(BASE_PATH + "/__offline/")) continue;
+    const remainder = path.slice((BASE_PATH + "/__offline/").length);
+    const separator = remainder.indexOf("/");
+    if (separator > 0 && remainder.slice(separator) === target.pathname.slice(BASE_PATH.length) + target.search) await cache.delete(key);
   }
 }
 function withTimeout(promise, milliseconds) {
@@ -2902,14 +2934,15 @@ function withTimeout(promise, milliseconds) {
     promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
   });
 }
-function offlineFallbackResponse() {
+async function offlineFallbackResponse(url) {
   const defaults = {
     lang: "en", dir: "ltr", title: "Offline", heading: "You are offline",
     message: "This page could not be loaded and no cached copy is available. Check your connection and try again.",
+    unavailable: "The site did not respond.",
     reload: "Reload"
   };
-  return caches.open("citylist-offline-strings").then((cache) => cache.match("/offline-strings.json")).catch(() => null)
-    .then(async (response) => {
+  try {
+    const response = await caches.open("citylist-offline-strings").then(cache => cache.match("/offline-strings.json"));
       let strings = defaults;
       try {
         if (response) strings = Object.assign({}, defaults, await response.json());
@@ -2919,39 +2952,54 @@ function offlineFallbackResponse() {
       const escapeHTML = (value) => String(value).replace(/[&<>\"]/g, (character) => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"
       }[character]));
-      const body = "<!doctype html><html lang=\"" + escapeHTML(strings.lang) + "\" dir=\"" + escapeHTML(strings.dir) + "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + escapeHTML(strings.title) + "</title></head><body><main><h1>" + escapeHTML(strings.heading) + "</h1><p>" + escapeHTML(strings.message) + "</p><a href=\"" + escapeHTML(BASE + "/") + "\">" + escapeHTML(strings.reload) + "</a></main></body></html>";
+      const heading = self.navigator.onLine ? strings.unavailable : strings.heading;
+      const body = "<!doctype html><html lang=\"" + escapeHTML(strings.lang) + "\" dir=\"" + escapeHTML(strings.dir) + "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"dark light\"><meta http-equiv=\"refresh\" content=\"10\"><title>" + escapeHTML(strings.title) + "</title></head><body><main><h1>" + escapeHTML(heading) + "</h1><p>" + escapeHTML(strings.message) + "</p><a href=\"" + escapeHTML(url.href) + "\">" + escapeHTML(strings.reload) + "</a></main></body></html>";
       return new Response(body, { status: 503, statusText: "Service Unavailable", headers: { "Content-Type": "text/html; charset=utf-8" } });
-    });
+  } catch {
+    return new Response("Service unavailable", { status: 503, statusText: "Service Unavailable", headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+}
+async function currentVariant(cache) {
+  const response = await cache.match(VARIANT_KEY);
+  return response ? response.text() : "";
+}
+async function fetchNavigation(request) {
+  const deadline = Date.now() + NAV_TIMEOUT_MS;
+  try {
+    return await withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  } catch (error) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw error;
+    return withTimeout(fetch(request), remaining);
+  }
 }
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname === BASE + "/api" || url.pathname.startsWith(BASE + "/api/") || url.pathname === BASE + "/graphql" || url.pathname === BASE + "/mcp") return;
+  if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname === BASE_PATH + "/api" || url.pathname.startsWith(BASE_PATH + "/api/") || url.pathname === BASE_PATH + "/graphql" || url.pathname === BASE_PATH + "/mcp") return;
   if (request.mode === "navigate") {
-    event.respondWith(withTimeout(fetch(request), NAV_TIMEOUT_MS).then(async (response) => {
-      if (response.ok && !response.redirected && response.headers.get("X-Offline-Cache") === "public") {
-	        let variant = OFFLINE_VARIANT;
-	        try {
-	          const encodedVariant = response.headers.get("X-Offline-Variant");
-	          if (encodedVariant) variant = JSON.parse(atob(encodedVariant.replace(/-/g, "+").replace(/_/g, "/")));
-	        } catch {
-	          variant = OFFLINE_VARIANT;
-	        }
-	        await caches.open(CACHE_NAME).then((cache) => cache.put(navigationCacheKey(request, variant), response.clone()));
+    event.respondWith(fetchNavigation(request).then(async (response) => {
+      const variant = response.headers.get("X-Offline-Variant") || "";
+      if (response.ok && !response.redirected && response.headers.get("X-Offline-Cache") === "public" && validVariant(variant)) {
+        await caches.open(CACHE_NAME).then(cache => cache.put(navigationCacheKey(request, variant), response.clone()));
       } else {
         await deleteNavigationCache(request);
       }
       return response;
     }).catch(async () => {
       try {
-        return await caches.match(navigationCacheKey(request)) || await offlineFallbackResponse();
+        const cache = await caches.open(CACHE_NAME);
+        const variant = await currentVariant(cache);
+        const copy = variant && validVariant(variant) ? await cache.match(navigationCacheKey(request, variant)) : null;
+        if (copy) return copy;
       } catch {
-        return offlineFallbackResponse();
+        // Storage can fail; the synthesized response remains available.
       }
+      return offlineFallbackResponse(new URL(request.url));
     }).catch(() => new Response("Service unavailable", { status: 503, statusText: "Service Unavailable", headers: { "Content-Type": "text/plain; charset=utf-8" } })));
     return;
   }
-  if (url.pathname.startsWith(BASE + "/static/")) {
+  if (url.pathname.startsWith(BASE_PATH + "/static/")) {
     event.respondWith(caches.match(request).then((cached) => cached || fetch(request).then((response) => {
       if (response.ok && !response.redirected) event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone())));
       return response;

@@ -58,7 +58,7 @@ func TestRunSchedulerCommandHelpAndMissingConfiguration(t *testing.T) {
 
 func TestExecuteSchedulerCommand(t *testing.T) {
 	root := mainProjectTempDir(t)
-	configPath := filepath.Join(root, "config", "yaml.d", "maintenance.yml")
+	configPath := filepath.Join(root, "config", "server.d", "maintenance.yml")
 	store, err := database.OpenSQLite(filepath.Join(root, "scheduler.db"), database.DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestExecuteSchedulerCommand(t *testing.T) {
 
 func TestExecuteSchedulerCommandRejectsUnknownTaskAndCommand(t *testing.T) {
 	root := mainProjectTempDir(t)
-	configPath := filepath.Join(root, "config", "yaml.d", "maintenance.yml")
+	configPath := filepath.Join(root, "config", "server.d", "maintenance.yml")
 	store, err := database.OpenSQLite(filepath.Join(root, "scheduler.db"), database.DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)

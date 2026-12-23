@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/apimgr/citylist/src/common/i18n"
 )
 
 type sitemapDocument struct {
@@ -14,6 +17,16 @@ type sitemapDocument struct {
 	XMLNS      string         `xml:"xmlns,attr"`
 	XMLNSImage string         `xml:"xmlns:image,attr,omitempty"`
 	URLs       []sitemapEntry `xml:"url"`
+}
+
+type sitemapIndexDocument struct {
+	XMLName xml.Name      `xml:"sitemapindex"`
+	XMLNS   string        `xml:"xmlns,attr"`
+	Files   []sitemapFile `xml:"sitemap"`
+}
+
+type sitemapFile struct {
+	Location string `xml:"loc"`
 }
 
 type sitemapEntry struct {
@@ -25,6 +38,35 @@ type sitemapEntry struct {
 
 type sitemapImage struct {
 	Location string `xml:"image:loc"`
+}
+
+func isSitemapChildPath(path string) bool {
+	const prefix = "/sitemap-"
+	const suffix = ".xml"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return false
+	}
+	number := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	if number == "" || number[0] == '0' {
+		return false
+	}
+	for _, digit := range number {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) sitemapChildMethodMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isSitemapChildPath(r.URL.Path) && r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			s.renderError(w, r, http.StatusMethodNotAllowed, i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 type atomFeed struct {
@@ -54,6 +96,51 @@ type rssChannel struct {
 }
 
 func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
+	entries := s.sitemapEntries(r)
+	limit := s.cfg.Server.SEO.Sitemap.MaxURLs
+	if len(entries) > limit {
+		index := sitemapIndexDocument{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
+		files := (len(entries) + limit - 1) / limit
+		for number := 1; number <= files; number++ {
+			index.Files = append(index.Files, sitemapFile{Location: s.BuildURL(r, "/sitemap-"+strconv.Itoa(number)+".xml")})
+		}
+		body, err := xml.Marshal(index)
+		if err != nil {
+			s.renderError(w, r, http.StatusInternalServerError, "")
+			return
+		}
+		s.respondDiscoveryXML(w, r, append([]byte(xml.Header), body...), "application/xml; charset=utf-8")
+		return
+	}
+	s.respondSitemapEntries(w, r, entries)
+}
+
+func (s *Server) handleSitemapChild(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		s.renderError(w, r, http.StatusNotFound, i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
+		return
+	}
+	part := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/sitemap-"), ".xml")
+	number, err := strconv.Atoi(part)
+	if err != nil || number < 1 {
+		s.renderError(w, r, http.StatusNotFound, i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
+		return
+	}
+	entries := s.sitemapEntries(r)
+	limit := s.cfg.Server.SEO.Sitemap.MaxURLs
+	start := (number - 1) * limit
+	if start >= len(entries) || len(entries) <= limit {
+		s.renderError(w, r, http.StatusNotFound, i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
+		return
+	}
+	end := start + limit
+	if end > len(entries) {
+		end = len(entries)
+	}
+	s.respondSitemapEntries(w, r, entries[start:end])
+}
+
+func (s *Server) sitemapEntries(r *http.Request) []sitemapEntry {
 	document := sitemapDocument{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
 	if s.cfg.Server.SEO.Sitemap.IncludeImages {
 		if imageURL := s.imageURL("og-image", r); imageURL != "" {
@@ -71,9 +158,14 @@ func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
 			entry.Images = []sitemapImage{{Location: s.imageURL("og-image", r)}}
 		}
 		document.URLs = append(document.URLs, entry)
-		if len(document.URLs) >= s.cfg.Server.SEO.Sitemap.MaxURLs {
-			break
-		}
+	}
+	return document.URLs
+}
+
+func (s *Server) respondSitemapEntries(w http.ResponseWriter, r *http.Request, entries []sitemapEntry) {
+	document := sitemapDocument{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9", URLs: entries}
+	if s.cfg.Server.SEO.Sitemap.IncludeImages && s.imageURL("og-image", r) != "" {
+		document.XMLNSImage = "http://www.google.com/schemas/sitemap-image/1.1"
 	}
 	body, err := xml.Marshal(document)
 	if err != nil {

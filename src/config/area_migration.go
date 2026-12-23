@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const nodeConfigHeader = "# This node only: listen, identity, database, cache, ssl. The rest is in yaml.d/ and credentials are in secrets.yml.\n"
+const nodeConfigHeader = "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.\n"
 
 var nodeServerKeys = map[string]bool{
 	"port": true, "address": true, "fqdn": true, "mode": true, "api_version": true,
@@ -121,7 +121,7 @@ func migrateAreaConfigWithPrecedence(path string, savedValuesWin bool) {
 		return
 	}
 
-	directory := filepath.Join(filepath.Dir(path), "yaml.d")
+	directory := resolveServerDropinDir(filepath.Dir(path))
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		log.Printf("Warning: configuration area migration skipped: create %s: %v", directory, err)
 		return

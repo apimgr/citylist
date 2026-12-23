@@ -96,6 +96,94 @@ func TestOrdinaryTabRemovesStaleServiceWorkerAndCaches(t *testing.T) {
 	}
 }
 
+func TestTier3ServiceWorkerUsesOfflineVariantAndRecovers(t *testing.T) {
+	ctx := browserContext(t)
+	saveBrowserFailure(t, ctx)
+	if _, err := chromedp.Call(ctx, network.Enable, network.EnableParams{}); err != nil {
+		t.Fatalf("enable browser network events: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/about")); err != nil {
+		t.Fatalf("open public page before worker registration: %v", err)
+	}
+	ready, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async()=>{
+		const registration = await navigator.serviceWorker.register('/sw.js', {scope: '/'});
+		await navigator.serviceWorker.ready;
+		const cacheName = (await caches.keys()).find((name) => name.startsWith('citylist-cache-'));
+		if (cacheName) {
+			const cache = await caches.open(cacheName);
+			for (const request of await cache.keys()) {
+				if (new URL(request.url).pathname.endsWith('/static/js/app.js')) await cache.delete(request);
+			}
+		}
+		const deadline = Date.now() + 10000;
+		while (!navigator.serviceWorker.controller && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		return Boolean(registration.active && navigator.serviceWorker.controller);
+	})()`, chromedp.EvalAwaitPromise))
+	if err != nil || !ready {
+		t.Fatalf("service worker did not activate and control the public page: active=%t error=%v", ready, err)
+	}
+	variant, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('meta[name="offline-variant"]')?.content || ''`))
+	if err != nil || variant == "" {
+		t.Fatalf("public page has no offline variant: %q (%v)", variant, err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`navigator.serviceWorker.controller.postMessage({type:'OFFLINE_VARIANT',variant:document.querySelector('meta[name="offline-variant"]').content});true`)); err != nil {
+		t.Fatalf("post the active offline variant: %v", err)
+	}
+	if _, err := chromedp.Call(ctx, network.SetBlockedURLs, network.SetBlockedURLsParams{URLPatterns: []*network.BlockPattern{{URLPattern: "http://citylist.localhost/static/js/app.js*", Block: true}}}); err != nil {
+		t.Fatalf("block cached application script: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/about")); err != nil {
+		t.Fatalf("cache eligible public page without running ordinary-tab cleanup: %v", err)
+	}
+	cached, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async()=>{
+		const variant = document.querySelector('meta[name="offline-variant"]')?.content || '';
+		const name = (await caches.keys()).find((key) => key.startsWith('citylist-cache-'));
+		if (!name || !variant) return false;
+		const keys = await (await caches.open(name)).keys();
+		return keys.some((key) => new URL(key.url).pathname.includes('/__offline/' + variant + '/server/about'));
+	})()`, chromedp.EvalAwaitPromise))
+	if err != nil || !cached {
+		t.Fatalf("eligible page was not cached under its synthetic offline variant (cached=%t): %v", cached, err)
+	}
+	if _, err := chromedp.Call(ctx, network.OverrideNetworkState, network.OverrideNetworkStateParams{Offline: true, DownloadThroughput: -1, UploadThroughput: -1}); err != nil {
+		t.Fatalf("set browser offline: %v", err)
+	}
+	offline := true
+	if _, err := chromedp.Call(ctx, network.EmulateNetworkConditionsByRule, network.EmulateNetworkConditionsByRuleParams{EmulateOfflineServiceWorker: &offline, MatchedNetworkConditions: []*network.Conditions{{Offline: true, DownloadThroughput: -1, UploadThroughput: -1}}}); err != nil {
+		t.Fatalf("emulate offline network conditions: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/about")); err != nil {
+		t.Fatalf("load matching cached public page while offline: %v", err)
+	}
+	matched, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.body.innerText.includes('GeoNames')`))
+	if err != nil || !matched {
+		t.Fatalf("offline variant did not return the matching public page (matched=%t): %v", matched, err)
+	}
+	if _, err := chromedp.Call(ctx, network.OverrideNetworkState, network.OverrideNetworkStateParams{Offline: false, DownloadThroughput: -1, UploadThroughput: -1}); err != nil {
+		t.Fatalf("restore browser network: %v", err)
+	}
+	online := false
+	if _, err := chromedp.Call(ctx, network.EmulateNetworkConditionsByRule, network.EmulateNetworkConditionsByRuleParams{EmulateOfflineServiceWorker: &online, MatchedNetworkConditions: []*network.Conditions{{Offline: false, DownloadThroughput: -1, UploadThroughput: -1}}}); err != nil {
+		t.Fatalf("restore network after offline fallback: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL(t)+"/server/about")); err != nil {
+		t.Fatalf("reload public page after network restoration: %v", err)
+	}
+	recovered, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async()=>{
+		const deadline = Date.now() + 15000;
+		while (Date.now() < deadline) {
+			if (document.body.innerText.includes('GeoNames')) return true;
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		return false;
+	})()`, chromedp.EvalAwaitPromise))
+	if err != nil || !recovered {
+		t.Fatalf("page did not recover after network restoration (recovered=%t): %v", recovered, err)
+	}
+}
+
 func saveBrowserFailure(t *testing.T, ctx context.Context) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -382,7 +470,6 @@ func TestTier1SSRFeaturePages(t *testing.T) {
 	}
 }
 
-
 func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	ctx := browserContext(t)
 	saveBrowserFailure(t, ctx)
@@ -428,6 +515,10 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	if !strings.Contains(page, "London") {
 		t.Fatal("enhanced city search did not render a London result")
 	}
+	searchURL, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.search`))
+	if err != nil || !strings.Contains(searchURL, "q=London") || !strings.Contains(searchURL, "country=GB") {
+		t.Fatalf("city search state is not shareable in the URL: %q (%v)", searchURL, err)
+	}
 	if err := chromedp.Do(ctx,
 		chromedp.SetValue(chromedp.CSS("#searchType"), "zip"),
 		chromedp.SetValue(chromedp.CSS("#query"), "10001"),
@@ -444,6 +535,69 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	}
 	if !strings.Contains(page, "10001") || !strings.Contains(page, "New York") {
 		t.Fatal("enhanced ZIP lookup did not render its real result")
+	}
+	searchURL, err = chromedp.Run(ctx, chromedp.Evaluate[string](`location.search`))
+	if err != nil || !strings.Contains(searchURL, "type=zip") || !strings.Contains(searchURL, "q=10001") {
+		t.Fatalf("ZIP search state is not shareable in the URL: %q (%v)", searchURL, err)
+	}
+	labels, err := chromedp.Run(ctx, chromedp.Evaluate[[]string](`[
+		document.querySelector('#queryLabel').textContent.trim(),
+		document.querySelector('#searchSubmitLabel').textContent.trim(),
+		document.querySelector('#resultCount').textContent.trim(),
+		document.querySelector('#searchType').form.dataset.zipLabel,
+		document.querySelector('#searchType').form.dataset.zipSubmit,
+		document.querySelector('#searchType').form.dataset.zipFound
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(labels) != 6 || labels[0] != labels[3] || labels[1] != labels[4] || labels[2] != labels[5] {
+		t.Fatalf("search type labels or ZIP result text were not updated: %v", labels)
+	}
+	const missingQuery = "CitylistNoSuchCityTestQuery"
+	if err := chromedp.Do(ctx, chromedp.SetValue(chromedp.CSS("#searchType"), "city")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.querySelector('#searchType').dispatchEvent(new Event('change',{bubbles:true}));true`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.querySelector('#country').value='';true`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.SetValue(chromedp.CSS("#query"), missingQuery),
+		chromedp.Click(chromedp.CSS("#searchForm button[type=submit]")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](`!document.querySelector('#emptyState').hidden && document.querySelector('[data-js-empty-description]').textContent.includes('CitylistNoSuchCityTestQuery')`, chromedp.WithPollingTimeout(15*time.Second))); err != nil {
+		t.Fatalf("empty search did not repeat its query in the translated guidance: %v", err)
+	}
+	runStep("navigate to coordinate search", chromedp.Navigate(baseURL(t)+"/coordinates"))
+	runStep("set coordinates and radius",
+		chromedp.SetValue(chromedp.CSS("#lat"), "51.5072"),
+		chromedp.SetValue(chromedp.CSS("#lon"), "-0.1276"),
+		chromedp.SetValue(chromedp.CSS("#radius"), "25"),
+	)
+	runStep("submit coordinate search", chromedp.Click(chromedp.CSS("#coordForm button[type=submit]")))
+	runStep("wait for nearby-city results", chromedp.WaitVisible(chromedp.CSS("#resultsList article header h3")))
+	page, err = chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page, "London") {
+		t.Fatal("enhanced coordinate search did not render a nearby London result")
+	}
+	coordinateURL, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.search`))
+	if err != nil || !strings.Contains(coordinateURL, "lat=51.5072") || !strings.Contains(coordinateURL, "lon=-0.1276") {
+		t.Fatalf("coordinate search state is not shareable in the URL: %q (%v)", coordinateURL, err)
+	}
+	countText, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('#resultCount').textContent.trim()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(countText) == "" || countText == "1" {
+		t.Fatalf("coordinate result count is not localized: %q", countText)
 	}
 
 	if _, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{
@@ -551,6 +705,37 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	}
 }
 
+func TestScrollableCodeRegionsAreKeyboardFocusable(t *testing.T) {
+	ctx := browserContext(t)
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(baseURL(t)+"/server/help")); err != nil {
+		t.Fatalf("navigate to help page: %v", err)
+	}
+	regions, err := chromedp.Run(ctx, chromedp.Evaluate[int](`document.querySelectorAll('.code-content').length`))
+	if err != nil {
+		t.Fatalf("count scrollable code regions: %v", err)
+	}
+	if regions == 0 {
+		t.Fatal("help page did not render its code examples")
+	}
+	unfocusable, err := chromedp.Run(ctx, chromedp.Evaluate[int](`Array.from(document.querySelectorAll('.code-content')).filter(element => element.tabIndex < 0).length`))
+	if err != nil {
+		t.Fatalf("inspect code region keyboard access: %v", err)
+	}
+	if unfocusable != 0 {
+		t.Fatalf("%d scrollable code regions are not keyboard-focusable", unfocusable)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`new Function(`+strconv.Quote(axeCoreScript)+`)();true`)); err != nil {
+		t.Fatalf("inject pinned axe-core: %v", err)
+	}
+	violations, err := chromedp.Run(ctx, chromedp.Evaluate[string](`axe.run(document,{runOnly:{type:'rule',values:['scrollable-region-focusable']}}).then(result=>JSON.stringify(result.violations.map(violation=>violation.nodes.map(node=>node.target))))`, chromedp.EvalAwaitPromise))
+	if err != nil {
+		t.Fatalf("scan scrollable code region accessibility: %v", err)
+	}
+	if violations != "[]" {
+		t.Fatalf("scrollable code region accessibility violations: %s", violations)
+	}
+}
+
 func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
 	ctx := browserContext(t)
 	saveBrowserFailure(t, ctx)
@@ -648,12 +833,12 @@ func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
 						}
 						if axeJSON != "[]" {
 							colorState, colorErr := chromedp.Run(ctx, chromedp.Evaluate[string](`(()=>{const element=document.querySelector('.btn-primary[href]');if(!element)return '';const style=getComputedStyle(element),root=getComputedStyle(document.documentElement);return JSON.stringify({color:style.color,background:style.backgroundColor,primary:root.getPropertyValue('--color-primary').trim(),onPrimary:root.getPropertyValue('--color-on-primary').trim()})})()`))
-						contrastDetails := ""
-						if path == "/server/docs/swagger" {
-							detailScript := `(()=>{const violations=JSON.parse(` + strconv.Quote(axeJSON) + `);return JSON.stringify(violations.flatMap(v=>v.nodes.flatMap(n=>n.target)).slice(0,8).map(selector=>{const element=document.querySelector(selector),ancestors=[];for(let current=element;current;current=current.parentElement){const style=getComputedStyle(current);ancestors.push({tag:current.tagName,className:typeof current.className==='string'?current.className:'',color:style.color,background:style.backgroundColor});}return{selector,ancestors};}))})()`
-							contrastDetails, _ = chromedp.Run(ctx, chromedp.Evaluate[string](detailScript))
-						}
-						t.Errorf("axe-core violations on %s (%s, %s): %s; primary button colors=%s (%v); contrast details=%s", path, themeName, direction, axeJSON, colorState, colorErr, contrastDetails)
+							contrastDetails := ""
+							if path == "/server/docs/swagger" {
+								detailScript := `(()=>{const violations=JSON.parse(` + strconv.Quote(axeJSON) + `);return JSON.stringify(violations.flatMap(v=>v.nodes.flatMap(n=>n.target)).slice(0,8).map(selector=>{const element=document.querySelector(selector),ancestors=[];for(let current=element;current;current=current.parentElement){const style=getComputedStyle(current);ancestors.push({tag:current.tagName,className:typeof current.className==='string'?current.className:'',color:style.color,background:style.backgroundColor});}return{selector,ancestors};}))})()`
+								contrastDetails, _ = chromedp.Run(ctx, chromedp.Evaluate[string](detailScript))
+							}
+							t.Errorf("axe-core violations on %s (%s, %s): %s; primary button colors=%s (%v); contrast details=%s", path, themeName, direction, axeJSON, colorState, colorErr, contrastDetails)
 						}
 					}
 				}
@@ -756,14 +941,14 @@ func TestTier3AuthenticatedDebugPages(t *testing.T) {
 					t.Fatalf("configure component gallery at %dx%d (%s, %s): %v", viewport[0], viewport[1], themeName, direction, err)
 				}
 				var layout struct {
-					Width         int  `json:"width"`
-					Inner         int  `json:"inner"`
-					Outside       int  `json:"outside"`
-					Unlabeled     int  `json:"unlabeled"`
-					EmptySelect   int  `json:"emptySelect"`
+					Width         int      `json:"width"`
+					Inner         int      `json:"inner"`
+					Outside       int      `json:"outside"`
+					Unlabeled     int      `json:"unlabeled"`
+					EmptySelect   int      `json:"emptySelect"`
 					ZeroSized     []string `json:"zeroSized"`
-					Indeterminate bool `json:"indeterminate"`
-					PopoverOpen   bool `json:"popoverOpen"`
+					Indeterminate bool     `json:"indeterminate"`
+					PopoverOpen   bool     `json:"popoverOpen"`
 				}
 				result, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify((()=>{const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0};const excluded=e=>e.closest('dialog[open],[popover]:popover-open,.toast-container,.cookie-banner,.site-banner,.nav-panel');const all=[...document.querySelectorAll('body *')];return{width:document.documentElement.scrollWidth,inner:innerWidth,outside:all.filter(e=>visible(e)&&!excluded(e)&&(e.getBoundingClientRect().left < -1||e.getBoundingClientRect().right > innerWidth+1)).length,unlabeled:[...document.querySelectorAll('input:not([type=hidden]),select,textarea,button')].filter(e=>!e.labels?.length&&!e.getAttribute('aria-label')&&!e.textContent.trim()).length,emptySelect:[...document.querySelectorAll('select')].filter(e=>!e.options.length||!e.value).length,zeroSized:[...document.querySelectorAll('#main-content .btn,#main-content .input,#main-content .badge,#main-content .tile,#main-content .icon,#main-content .toggle-track,#main-content .empty-state')].filter(e=>{const r=e.getBoundingClientRect();return !r.width||!r.height}).map(e=>e.tagName.toLowerCase()+'.'+String(e.className)+'#'+e.id+':'+e.textContent.trim()),indeterminate:!!document.querySelector('#gallery-indeterminate')?.indeterminate,popoverOpen:!!document.querySelector('#gallery-popover')?.matches(':popover-open')}})())`))
 				if err != nil {

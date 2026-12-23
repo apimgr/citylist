@@ -68,10 +68,10 @@ func newBackupFixture(t *testing.T) *backupFixture {
 	if err := os.WriteFile(fixture.secrets, []byte("[]"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(fixture.configDir, "yaml.d"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(fixture.configDir, "server.d"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fixture.configDir, "yaml.d", "site.yml"), []byte("title: old\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(fixture.configDir, "server.d", "site.yml"), []byte("title: old\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(fixture.configDir, "assets"), 0700); err != nil {
@@ -126,6 +126,34 @@ func createBackupTestDatabase(t *testing.T, path, value string) {
 	}
 }
 
+func TestCollectSourcesArchivesReadOnlyLegacyDropinsAtCanonicalPath(t *testing.T) {
+	fixture := newBackupFixture(t)
+	serverDir := filepath.Join(fixture.configDir, "server.d")
+	if err := os.Remove(filepath.Join(serverDir, "site.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(serverDir); err != nil {
+		t.Fatal(err)
+	}
+	legacyDir := filepath.Join(fixture.configDir, "yaml.d")
+	if err := os.Mkdir(legacyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "site.yml"), []byte("title: legacy\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sources, err := collectSources(context.Background(), fixture.options, fixture.database, fixture.secrets)
+	if err != nil {
+		t.Fatalf("collectSources() error: %v", err)
+	}
+	for _, source := range sources {
+		if source.file.Target == "config" && source.file.Path == "server.d/site.yml" {
+			return
+		}
+	}
+	t.Fatalf("legacy drop-in was not archived under server.d/: %+v", sources)
+}
+
 func copyBackupTestFile(source, destination string) (retErr error) {
 	input, err := os.Open(source)
 	if err != nil {
@@ -175,7 +203,7 @@ func TestCreateAndVerifyFullBackupContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readArchive() error: %v", err)
 	}
-	for _, name := range []string{"config/server.yml", "config/secrets.yml", "config/yaml.d/site.yml", "config/assets/remove-me.svg", "database/server.db", "database/app_secrets.json"} {
+	for _, name := range []string{"config/server.yml", "config/secrets.yml", "config/server.d/site.yml", "config/assets/remove-me.svg", "database/server.db", "database/app_secrets.json"} {
 		if _, ok := files[name]; !ok {
 			t.Errorf("backup is missing required file %q", name)
 		}
@@ -391,7 +419,7 @@ func TestIncrementalVerifyAndRestoreAppliesDeletion(t *testing.T) {
 	if _, err := Create(context.Background(), fixture.options, baseName); err != nil {
 		t.Fatalf("Create() base error: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(fixture.configDir, "yaml.d", "site.yml"), []byte("title: changed\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(fixture.configDir, "server.d", "site.yml"), []byte("title: changed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(fixture.configDir, "assets", "remove-me.svg")); err != nil {
@@ -436,7 +464,7 @@ func TestIncrementalVerifyAndRestoreAppliesDeletion(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(configDir, "assets", "remove-me.svg")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted asset stat error = %v, want not-exist", err)
 	}
-	contents, err := os.ReadFile(filepath.Join(configDir, "yaml.d", "site.yml"))
+	contents, err := os.ReadFile(filepath.Join(configDir, "server.d", "site.yml"))
 	if err != nil || string(contents) != "title: changed\n" {
 		t.Fatalf("restored changed config = %q, %v", contents, err)
 	}

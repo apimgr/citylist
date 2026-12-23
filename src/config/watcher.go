@@ -286,7 +286,7 @@ func cloneStringMap(values map[string]string) map[string]string {
 }
 
 func validateReloadDropins(configPath string) error {
-	dropins, err := readDropins(filepath.Join(filepath.Dir(configPath), "yaml.d"))
+	dropins, err := readDropins(resolveServerDropinDir(filepath.Dir(configPath)))
 	if err != nil {
 		return err
 	}
@@ -361,7 +361,7 @@ func configurationFilesSignature(configPath string) (string, error) {
 	paths := []string{
 		configPath,
 		filepath.Join(root, "secrets.yml"),
-		filepath.Join(root, "yaml.d"),
+		resolveServerDropinDir(root),
 		filepath.Join(root, "assets"),
 	}
 	entries := make([]string, 0, 32)

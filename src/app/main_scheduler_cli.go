@@ -81,7 +81,7 @@ func runSchedulerCommand(args []string, stdout io.Writer) error {
 		return fmt.Errorf("%s", schedulerFormat("scheduler_init_error", "could not initialize scheduler: {error}", map[string]string{"error": err.Error()}))
 	}
 	appScheduler.SetLockOwner(fmt.Sprintf("cli:%d", os.Getpid()))
-	return executeSchedulerCommand(args, stdout, appScheduler, store, filepath.Join(configDir, "yaml.d", "maintenance.yml"))
+	return executeSchedulerCommand(args, stdout, appScheduler, store, filepath.Join(configDir, "server.d", "maintenance.yml"))
 }
 
 func executeSchedulerCommand(args []string, stdout io.Writer, appScheduler *scheduler.Scheduler, store *database.Store, configPath string) error {

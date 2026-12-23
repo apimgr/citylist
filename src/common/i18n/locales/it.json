@@ -87,7 +87,7 @@
       "no_results": "Nessuna città trovata",
       "no_zip_found": "Nessun codice ZIP trovato",
       "zip_found": "Codice ZIP trovato",
-      "try_again": "Prova un altro termine o controlla l'ortografia.",
+      "try_again": "Nessun risultato per “{query}”. Prova un altro termine o controlla l'ortografia.",
       "query_invalid": "Il testo deve contenere da 2 a 100 caratteri.",
       "country_invalid": "Il codice paese deve contenere due lettere.",
       "limit_invalid": "Il limite deve essere compreso tra 1 e 100.",
@@ -799,7 +799,7 @@
         "data_sold": "I dati possono essere condivisi o venduti a terze parti come descritto di seguito.",
         "data_not_sold": "Il servizio non vende dati personali.",
         "collection_title": "Raccolta dei dati",
-        "collection": "Raccogliamo solo le informazioni necessarie per fornire e proteggere il servizio. Con il consenso all’analisi, possono includere le pagine visitate, le funzioni usate, informazioni sul browser e sul dispositivo e il paese o la regione approssimativi dedotti dall’indirizzo IP, mai la posizione precisa. Le informazioni tecniche includono gli indirizzi IP per sicurezza e prevenzione degli abusi e gli identificatori dei token memorizzati come hash. I dati di città e codici ZIP sono riferimenti pubblici. Le richieste di contatto possono includere nome, email e messaggio; i rapporti di sicurezza e i dati di contatto conservati sono cifrati per il seguito. Non raccogliamo dati di pagamento salvo necessità esplicita del servizio, posizione precisa o dati di altri siti e app.",
+        "collection": "Raccogliamo solo le informazioni necessarie per fornire e proteggere il servizio. Con il consenso all’analisi, possono includere le pagine visitate, le funzioni usate, informazioni sul browser e sul dispositivo e il paese o la regione approssimativi dedotti dall’indirizzo IP, ma normalmente non la posizione precisa. Se scegli «Usa la mia posizione», il browser invia le coordinate del dispositivo per trovare città vicine; il server non conserva né registra queste coordinate. Le informazioni tecniche includono gli indirizzi IP per sicurezza e prevenzione degli abusi e gli identificatori dei token memorizzati come hash. I dati di città e codici ZIP sono riferimenti pubblici. Le richieste di contatto possono includere nome, email e messaggio; i rapporti di sicurezza e i dati di contatto conservati sono cifrati per il seguito. Non raccogliamo dati di pagamento salvo necessità esplicita del servizio, dati di altri siti e app.",
         "usage_title": "Uso dei dati",
         "usage_not_sold": "Usiamo i dati per fornire il servizio e rispondere alle ricerche, migliorare le prestazioni e correggere i bug, prevenire abusi e proteggere il servizio, e comunicare aggiornamenti e avvisi di sicurezza. Le novità sul prodotto vengono inviate solo con il consenso. Non vendiamo mai i dati né li usiamo per pubblicità mirata e non li condividiamo senza consenso esplicito, salvo obblighi di legge.",
         "usage_sold": "Usiamo i dati per fornire il servizio e rispondere alle ricerche, migliorare le prestazioni e correggere i bug, prevenire abusi e proteggere il servizio, e comunicare aggiornamenti e avvisi di sicurezza. Le novità sul prodotto vengono inviate solo con il consenso. I dati possono inoltre essere condivisi con terze parti o venduti per gli scopi descritti nelle informative seguenti. Puoi registrare qui l’opposizione alla vendita e richiedere la cancellazione tramite il contatto privacy; consulta la sezione I tuoi diritti.",
@@ -1056,6 +1056,7 @@
       "title": "Non in linea",
       "heading": "Sei offline",
       "message": "Questa pagina non è stata caricata e non è disponibile una copia nella cache. Controlla la connessione e riprova.",
+      "unavailable": "Il sito non ha risposto.",
       "reload": "Ricarica"
     },
     "api_info": {

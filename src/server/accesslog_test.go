@@ -92,14 +92,14 @@ func TestAccessLogRedactsSensitiveQueryValues(t *testing.T) {
 		accessOutput.file = nil
 		accessOutput.Unlock()
 	}()
-	r := httptest.NewRequest(http.MethodGet, "/?token=private-value&city=Boston", nil)
+	r := httptest.NewRequest(http.MethodGet, "/?token=private-value&city=Boston&lat=51.5&lon=-0.1", nil)
 	writeAccessLog(r, http.StatusOK, 1, 0)
 	data, err := os.ReadFile(filepath.Join(dir, "access.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := string(data)
-	if strings.Contains(got, "private-value") || !strings.Contains(got, "token=%5Bredacted%5D") || !strings.Contains(got, "city=Boston") {
+	if strings.Contains(got, "private-value") || strings.Contains(got, "51.5") || strings.Contains(got, "-0.1") || !strings.Contains(got, "token=%5Bredacted%5D") || !strings.Contains(got, "lat=%5Bredacted%5D") || !strings.Contains(got, "lon=%5Bredacted%5D") || !strings.Contains(got, "city=Boston") {
 		t.Fatalf("access log query redaction failed: %s", got)
 	}
 }

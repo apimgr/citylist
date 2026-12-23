@@ -354,6 +354,10 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 		}
 		return nil
 	}
+	var dnsKeyImport *config.DNSKeyImport
+	if !updateRequested && maintenanceCmd == "" && !daemonize {
+		dnsKeyImport = config.ReadDNSKeyImport(configPath)
+	}
 	var privilegedListeners []net.Listener
 	if maintenanceCmd == "tor" {
 		// Tor maintenance talks to the already-running listener and must not bind
@@ -433,7 +437,7 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 	}
 
 	// Load the complete configuration only after any Unix privilege drop.
-	cfg, err := config.LoadFile(configPath)
+	cfg, err := config.LoadFileWithDNSKeyImport(configPath, dnsKeyImport)
 	if err != nil {
 		return fmt.Errorf("%v", serverOutputFormat("error_load_config", "Failed to load configuration: {error}", map[string]string{"error": err.Error()}))
 	}
@@ -460,6 +464,15 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 	}
 	if err := configureLogs(logsDir, logMode, effectiveLogs); err != nil {
 		return fmt.Errorf("%v", serverOutputFormat("error_configure_logging", "Failed to configure logging: {error}", map[string]string{"error": err.Error()}))
+	}
+	if dnsKeyImport != nil && len(dnsKeyImport.ChangedKeys) > 0 {
+		changedKeys := make([]string, 0, len(dnsKeyImport.ChangedKeys))
+		for _, key := range dnsKeyImport.ChangedKeys {
+			changedKeys = append(changedKeys, "server.ssl.letsencrypt.dns_credentials."+key)
+		}
+		if err := writeAuditEvent("config.updated", "info", "success", "config_file", "", map[string]string{"type": "config", "id": strings.Join(changedKeys, ",")}, map[string]any{"changed_keys": changedKeys}); err != nil {
+			return fmt.Errorf("audit imported DNS configuration: %w", err)
+		}
 	}
 	for _, key := range cfg.GeneratedSecrets {
 		if err := writeAuditEvent("config.secret_generated", "info", "success", "startup", "127.0.0.1", map[string]string{"type": "configuration", "id": key}, map[string]any{"key": key}); err != nil {

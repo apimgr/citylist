@@ -29,14 +29,14 @@ var (
 
 // Config holds the application configuration
 type Config struct {
-	Server           ServerConfig `yaml:"server"`
-	CLI              CLIConfig    `yaml:"cli"`
-	Web              WebConfig    `yaml:"web"`
-	Data             DataConfig   `yaml:"data"`
-	Output           OutputConfig `yaml:"output"`
-	InitialToken     string       `yaml:"-"`
-	GeneratedSecrets []string     `yaml:"-"`
-	ServerTokenInvalid bool       `yaml:"-"`
+	Server             ServerConfig `yaml:"server"`
+	CLI                CLIConfig    `yaml:"cli"`
+	Web                WebConfig    `yaml:"web"`
+	Data               DataConfig   `yaml:"data"`
+	Output             OutputConfig `yaml:"output"`
+	InitialToken       string       `yaml:"-"`
+	GeneratedSecrets   []string     `yaml:"-"`
+	ServerTokenInvalid bool         `yaml:"-"`
 }
 
 // CLIConfig contains settings for serving operator-provisioned CLI releases.
@@ -1360,6 +1360,11 @@ func migrateYamlToYml(path string) error {
 
 // Load loads configuration from a YAML file
 func LoadFile(path string) (*Config, error) {
+	return LoadFileWithDNSKeyImport(path, nil)
+}
+
+// LoadFileWithDNSKeyImport loads configuration and applies one startup-only RFC 2136 key import.
+func LoadFileWithDNSKeyImport(path string, dnsImport *DNSKeyImport) (*Config, error) {
 	// Migrate .yaml to .yml if needed
 	if err := migrateYamlToYml(path); err != nil {
 		return nil, err
@@ -1395,7 +1400,7 @@ func LoadFile(path string) (*Config, error) {
 	if err := loadLegacyMetricsTokens(data, cfg); err != nil {
 		return cfg, err
 	}
-	generated, err := loadSecrets(filepath.Join(filepath.Dir(path), "secrets.yml"), path, cfg, data)
+	generated, err := loadSecrets(filepath.Join(filepath.Dir(path), "secrets.yml"), path, cfg, data, dnsImport)
 	if err != nil {
 		return cfg, err
 	}
@@ -1411,7 +1416,7 @@ func LoadFile(path string) (*Config, error) {
 	if err := loadLegacyMetricsTokens(data, cfg); err != nil {
 		return cfg, err
 	}
-	if _, err := loadSecrets(filepath.Join(filepath.Dir(path), "secrets.yml"), path, cfg, data); err != nil {
+	if _, err := loadSecrets(filepath.Join(filepath.Dir(path), "secrets.yml"), path, cfg, data, dnsImport); err != nil {
 		return cfg, err
 	}
 	cfg.InitialToken = generated

@@ -87,7 +87,7 @@
       "no_results": "Aucune ville trouvée",
       "no_zip_found": "Aucun code ZIP trouvé",
       "zip_found": "Code ZIP trouvé",
-      "try_again": "Essayez un autre terme ou vérifiez l’orthographe.",
+      "try_again": "Aucun résultat pour « {query} ». Essayez un autre terme ou vérifiez l’orthographe.",
       "query_invalid": "Le texte doit contenir entre 2 et 100 caractères.",
       "country_invalid": "Le code pays doit contenir deux lettres.",
       "limit_invalid": "Le nombre de résultats doit être compris entre 1 et 100.",
@@ -551,7 +551,7 @@
         "data_sold": "Les données peuvent être partagées ou vendues à des tiers comme indiqué ci-dessous.",
         "data_not_sold": "Le service ne vend pas de données personnelles.",
         "collection_title": "Collecte des données",
-        "collection": "Nous recueillons uniquement les informations nécessaires à la fourniture et à la protection du service. Avec le consentement à l’analytique, elles peuvent inclure les pages visitées, les fonctions utilisées, des informations sur le navigateur et l’appareil, ainsi qu’un pays ou une région approximatifs déduits de l’adresse IP, jamais une position précise. Les informations techniques comprennent les adresses IP utilisées pour la sécurité et la prévention des abus, ainsi que les identifiants de jetons stockés sous forme de hachages. Les données des villes et codes ZIP sont des références publiques. Les messages de contact peuvent inclure votre nom, votre adresse e-mail et votre message ; les rapports de sécurité et coordonnées conservés sont chiffrés pour leur suivi. Nous ne recueillons pas de données de paiement sauf nécessité explicite du service, de position précise, ni de données provenant d’autres sites ou applications.",
+        "collection": "Nous recueillons uniquement les informations nécessaires à la fourniture et à la protection du service. Avec le consentement à l’analytique, elles peuvent inclure les pages visitées, les fonctions utilisées, des informations sur le navigateur et l’appareil, ainsi qu’un pays ou une région approximatifs déduits de l’adresse IP, mais normalement pas une position précise. Si vous choisissez « Utiliser ma position », votre navigateur envoie les coordonnées de l’appareil pour trouver des villes proches ; le serveur ne conserve ni ne journalise ces coordonnées. Les informations techniques comprennent les adresses IP utilisées pour la sécurité et la prévention des abus, ainsi que les identifiants de jetons stockés sous forme de hachages. Les données des villes et codes ZIP sont des références publiques. Les messages de contact peuvent inclure votre nom, votre adresse e-mail et votre message ; les rapports de sécurité et coordonnées conservés sont chiffrés pour leur suivi. Nous ne recueillons pas de données de paiement sauf nécessité explicite du service, de données provenant d’autres sites ou applications.",
         "usage_title": "Utilisation des données",
         "usage_not_sold": "Nous utilisons les données pour fournir le service et répondre aux recherches, améliorer les performances et corriger les bogues, prévenir les abus et protéger le service, et communiquer les mises à jour ou alertes de sécurité. Les actualités du produit ne sont envoyées qu’avec votre consentement. Nous ne vendons jamais les données et ne les utilisons pas pour la publicité ciblée ; nous ne les partageons pas sans consentement explicite, sauf obligation légale.",
         "usage_sold": "Nous utilisons les données pour fournir le service et répondre aux recherches, améliorer les performances et corriger les bogues, prévenir les abus et protéger le service, et communiquer les mises à jour ou alertes de sécurité. Les actualités du produit ne sont envoyées qu’avec votre consentement. Les données peuvent aussi être partagées avec des tiers ou vendues aux fins décrites dans les informations ci-dessous. Vous pouvez enregistrer une opposition à la vente ci-dessous et demander une suppression auprès du contact chargé de la confidentialité ; consultez la section Vos droits.",
@@ -808,6 +808,7 @@
       "title": "Hors ligne",
       "heading": "Vous êtes hors ligne",
       "message": "Cette page n’a pas pu être chargée et aucune copie en cache n’est disponible. Vérifiez votre connexion et réessayez.",
+      "unavailable": "Le site n’a pas répondu.",
       "reload": "Recharger"
     },
     "api_info": {

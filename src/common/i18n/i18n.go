@@ -270,6 +270,27 @@ func TranslatePlural(code, key string, count int) string {
 	return key
 }
 
+func TranslatePluralTemplate(code, key, category string) string {
+	if !IsSupported(code) {
+		code = "en"
+	}
+	value, found := lookup(locales[code].Messages, key)
+	if !found {
+		value, _ = lookup(locales["en"].Messages, key)
+	}
+	forms, ok := value.(map[string]any)
+	if !ok {
+		return key
+	}
+	if message, ok := forms[category].(string); ok {
+		return message
+	}
+	if message, ok := forms["other"].(string); ok {
+		return message
+	}
+	return key
+}
+
 func pluralFormName(form plural.Form) string {
 	switch form {
 	case plural.Zero:

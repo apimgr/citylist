@@ -34,6 +34,18 @@ func extractLegacySecrets(data []byte) (map[string]any, error) {
 	secrets := map[string]any{}
 	for _, path := range legacySecretPaths {
 		value, exists := nestedValue(root, path...)
+		if strings.Join(path, ".") == "server.ssl.letsencrypt.dns_credentials" {
+			credentials, ok := value.(map[string]any)
+			if ok {
+				filtered := make(map[string]any, len(credentials))
+				for name, credential := range credentials {
+					if name != dnsUpdateTSIGFileKey {
+						filtered[name] = credential
+					}
+				}
+				value = filtered
+			}
+		}
 		if !exists || !hasSecretValue(value) {
 			continue
 		}
@@ -68,7 +80,7 @@ func extractLegacySecrets(data []byte) (map[string]any, error) {
 
 func configFilesContainLegacySecrets(configPath string) (bool, error) {
 	paths := []string{configPath}
-	dropins, err := readDropins(filepath.Join(filepath.Dir(configPath), "yaml.d"))
+	dropins, err := readDropins(resolveServerDropinDir(filepath.Dir(configPath)))
 	if err != nil {
 		return false, err
 	}
@@ -96,7 +108,7 @@ func configFilesContainLegacySecrets(configPath string) (bool, error) {
 
 func removeLegacySecretsFromConfigFiles(configPath string) error {
 	paths := []string{configPath}
-	dropins, err := readDropins(filepath.Join(filepath.Dir(configPath), "yaml.d"))
+	dropins, err := readDropins(resolveServerDropinDir(filepath.Dir(configPath)))
 	if err != nil {
 		return err
 	}
@@ -132,6 +144,19 @@ func removeLegacySecretsFromConfigFiles(configPath string) error {
 func deleteLegacySecrets(root map[string]any) bool {
 	changed := false
 	for _, path := range legacySecretPaths {
+		if strings.Join(path, ".") == "server.ssl.letsencrypt.dns_credentials" {
+			value, exists := nestedValue(root, path...)
+			credentials, ok := value.(map[string]any)
+			if exists && ok {
+				for name := range credentials {
+					if name != dnsUpdateTSIGFileKey {
+						delete(credentials, name)
+						changed = true
+					}
+				}
+			}
+			continue
+		}
 		if _, exists := nestedValue(root, path...); exists {
 			changed = deleteNestedValue(root, path...) || changed
 		}

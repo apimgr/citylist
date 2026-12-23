@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="base-url" content="{{.BaseURL}}">
+    <meta name="api-base" content="{{.APIBase}}">
     <title>{{t .Lang "coordinates.title"}} - {{t .Lang "footer.brand"}}</title>
     <meta name="description" content="{{t .Lang "coordinates.description"}}">
     <meta name="theme-color" content="#6366f1">
@@ -11,6 +12,7 @@
     <link rel="stylesheet" href="{{asset (printf "%s/static/css/common.css" .BaseURL)}}">
   {{if .RuntimeCSSURL}}<link rel="stylesheet" href="{{.RuntimeCSSURL}}">{{end}}
     <link rel="stylesheet" href="{{asset (printf "%s/static/css/components.css" .BaseURL)}}">
+    <script src="{{asset (printf "%s/static/js/pages/coordinates.js" .BaseURL)}}" defer></script>
 
 </head>
 <body>
@@ -21,7 +23,7 @@
                     <p>{{t .Lang "coordinates.description"}}</p>
                 </header>
 
-                <form id="coordForm" class="stack" data-js-coordinates-form action="{{.BaseURL}}/coordinates" method="get">
+                <form id="coordForm" class="search-form stack" role="search" data-js-coordinates-form action="{{.BaseURL}}/coordinates" method="get" data-location-unsupported="{{t .Lang "coordinates.geolocation_unsupported"}}" data-location-denied="{{t .Lang "coordinates.location_denied"}}" data-location-position-unavailable="{{t .Lang "coordinates.location_position_unavailable"}}" data-location-timeout="{{t .Lang "coordinates.location_timeout"}}" data-location-unavailable="{{t .Lang "coordinates.location_unavailable"}}" data-location-getting="{{t .Lang "coordinates.getting_location"}}" data-location-found="{{t .Lang "coordinates.location_found"}}" data-search-failed="{{t .Lang "coordinates.location_request_failed"}}" data-search-error="{{t .Lang "coordinates.search_error"}}" data-cities-found-zero="{{tpf .Lang "plurals.cities_found" "zero"}}" data-cities-found-one="{{tpf .Lang "plurals.cities_found" "one"}}" data-cities-found-two="{{tpf .Lang "plurals.cities_found" "two"}}" data-cities-found-few="{{tpf .Lang "plurals.cities_found" "few"}}" data-cities-found-many="{{tpf .Lang "plurals.cities_found" "many"}}" data-cities-found-other="{{tpf .Lang "plurals.cities_found" "other"}}">
                     <div class="grid">
                         <div class="form-group">
                             <label for="lat">{{t .Lang "coordinates.latitude"}}</label>
@@ -108,7 +110,7 @@
 
                 <section id="results" class="section-card stack" data-js-results{{if not .HasCoordinates}} hidden{{end}} aria-live="polite">
                     <header><h2 class="section-card-title">{{t .Lang "coordinates.nearby_cities"}}</h2>
-                        <span id="resultCount" data-js-result-count>{{if .HasCoordinates}}{{tp .Lang "plurals.cities_found" (len .Nearby)}}{{end}}</span></header>
+                        <p id="resultCount" class="text-muted" role="status" aria-live="polite" data-js-result-count>{{if .HasCoordinates}}{{tp .Lang "plurals.cities_found" (len .Nearby)}}{{end}}</p></header>
                     <div id="resultsList" class="grid" data-js-results-list>
                         {{range .Nearby}}
                         <article class="section-card">
@@ -121,6 +123,16 @@
                         </article>
                         {{end}}
                     </div>
+                    <template data-js-nearby-result-template>
+                        <article class="section-card">
+                            <header><h3 data-js-city-name></h3><span class="badge badge-neutral" data-js-city-country></span></header>
+                            <dl class="info-list">
+                                <dt class="info-label">{{t .Lang "results.distance"}}</dt><dd class="info-value"><span data-js-city-distance></span> km</dd>
+                                <dt class="info-label">{{t .Lang "results.latitude"}}</dt><dd class="info-value" data-js-city-latitude></dd>
+                                <dt class="info-label">{{t .Lang "results.longitude"}}</dt><dd class="info-value" data-js-city-longitude></dd>
+                            </dl>
+                        </article>
+                    </template>
                 </section>
 
                 <div id="emptyState" class="empty-state empty-state-lg" data-js-empty-state{{if or (not .HasCoordinates) .Nearby}} hidden{{end}}>

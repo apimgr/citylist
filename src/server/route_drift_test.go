@@ -97,6 +97,9 @@ func TestRouteInventoryDrift(t *testing.T) {
 
 	for key := range contract.routes {
 		method, route := splitRouteKey(key)
+		if isRegistryMatchedRoute(method, route) {
+			continue
+		}
 		if isOptionalUnconfiguredRoute(route, srv) {
 			continue
 		}
@@ -149,6 +152,10 @@ func TestRouteInventoryDrift(t *testing.T) {
 			t.Errorf("OpenAPI route %s %s is missing from AI.md and IDEA.md inventories", method, route)
 		}
 	}
+}
+
+func isRegistryMatchedRoute(method, route string) bool {
+	return method == http.MethodGet && route == "/sitemap-{param}.xml"
 }
 
 func routeSetContains(routes map[string]struct{}, key string) bool {

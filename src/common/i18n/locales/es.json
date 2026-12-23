@@ -87,7 +87,7 @@
       "no_results": "No se encontraron ciudades",
       "no_zip_found": "No se encontró el código ZIP",
       "zip_found": "Código ZIP encontrado",
-      "try_again": "Prueba otro término o revisa la ortografía.",
+      "try_again": "No hay resultados para “{query}”. Prueba otro término o revisa la ortografía.",
       "query_invalid": "El texto debe contener entre 2 y 100 caracteres.",
       "country_invalid": "El código de país debe tener dos letras.",
       "limit_invalid": "El límite debe estar entre 1 y 100.",
@@ -551,7 +551,7 @@
         "data_sold": "Los datos pueden compartirse o venderse a terceros según se describe a continuación.",
         "data_not_sold": "El servicio no vende datos personales.",
         "collection_title": "Recopilación de datos",
-        "collection": "Recopilamos solo la información necesaria para prestar y proteger el servicio. Con el consentimiento para analítica, puede incluir páginas visitadas, funciones utilizadas, información del navegador y dispositivo, y país o región aproximados inferidos de una dirección IP, nunca una ubicación precisa. La información técnica incluye direcciones IP para seguridad y prevención de abusos e identificadores de tokens almacenados como hashes. Los registros de ciudades y códigos ZIP son datos públicos de referencia. Los mensajes de contacto pueden incluir tu nombre, correo electrónico y mensaje; los informes de seguridad y datos de contacto se cifran para su seguimiento. No recopilamos información de pago salvo que el servicio la requiera expresamente, ubicación precisa ni datos de otros sitios web o aplicaciones.",
+        "collection": "Recopilamos solo la información necesaria para prestar y proteger el servicio. Con el consentimiento para analítica, puede incluir páginas visitadas, funciones utilizadas, información del navegador y dispositivo, y país o región aproximados inferidos de una dirección IP, normalmente, pero no una ubicación precisa. Si eliges «Usar mi ubicación», el navegador envía las coordenadas del dispositivo para buscar ciudades cercanas; el servidor no las conserva ni las registra. La información técnica incluye direcciones IP para seguridad y prevención de abusos e identificadores de tokens almacenados como hashes. Los registros de ciudades y códigos ZIP son datos públicos de referencia. Los mensajes de contacto pueden incluir tu nombre, correo electrónico y mensaje; los informes de seguridad y datos de contacto se cifran para su seguimiento. No recopilamos información de pago salvo que el servicio la requiera expresamente, datos de otros sitios web o aplicaciones.",
         "usage_title": "Uso de datos",
         "usage_not_sold": "Usamos los datos para prestar el servicio y responder consultas, mejorar el rendimiento y corregir errores, prevenir abusos y proteger el servicio, y comunicar actualizaciones o alertas de seguridad. Las novedades del producto se envían solo con consentimiento. Nunca vendemos datos ni los usamos para publicidad dirigida, y no los compartimos sin consentimiento expreso salvo que lo exija la ley.",
         "usage_sold": "Usamos los datos para prestar el servicio y responder consultas, mejorar el rendimiento y corregir errores, prevenir abusos y proteger el servicio, y comunicar actualizaciones o alertas de seguridad. Las novedades del producto se envían solo con consentimiento. También podemos compartir o vender datos a terceros para los fines descritos en las divulgaciones siguientes. Puedes registrar una exclusión de venta a continuación y solicitar la eliminación mediante el contacto de privacidad; consulta Tus derechos para más detalles.",
@@ -808,6 +808,7 @@
       "title": "Sin conexión",
       "heading": "No tienes conexión",
       "message": "No se pudo cargar esta página y no hay ninguna copia en caché disponible. Comprueba tu conexión e inténtalo de nuevo.",
+      "unavailable": "El sitio no respondió.",
       "reload": "Recargar"
     },
     "api_info": {

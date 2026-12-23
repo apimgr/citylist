@@ -219,7 +219,7 @@ func TestLoadNodeCacheTLSAndSecurityDataSettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte(serverYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	securityDir := filepath.Join(directory, "yaml.d")
+	securityDir := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(securityDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestLoadMergesOrderedDropinsAndResetsNullToDefaults(t *testing.T) {
 	if err := os.WriteFile(path, []byte("server:\n  address: 127.0.0.1\nweb:\n  ui:\n    theme: light\n  robots:\n    allow: [/one, /two]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDir := filepath.Join(directory, "yaml.d")
+	dropinDir := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +335,63 @@ func TestLoadMergesOrderedDropinsAndResetsNullToDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadMigratesLegacyDropinDirectoryAndPrefersServerDropins(t *testing.T) {
+	t.Run("rename legacy directory", func(t *testing.T) {
+		directory := t.TempDir()
+		path := filepath.Join(directory, "server.yml")
+		if err := os.WriteFile(path, []byte("server:\n  address: 127.0.0.1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		legacyDir := filepath.Join(directory, "yaml.d")
+		if err := os.Mkdir(legacyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(legacyDir, "settings.yml"), []byte("web:\n  ui:\n    theme: light\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadBasic(path)
+		if err != nil {
+			t.Fatalf("LoadBasic() error: %v", err)
+		}
+		if cfg.Web.UI.Theme != "light" {
+			t.Fatalf("legacy drop-in theme = %q, want light", cfg.Web.UI.Theme)
+		}
+		if _, err := os.Stat(filepath.Join(directory, "server.d", "settings.yml")); err != nil {
+			t.Fatalf("legacy file was not migrated: %v", err)
+		}
+		if _, err := os.Lstat(legacyDir); !os.IsNotExist(err) {
+			t.Fatalf("legacy directory remains after migration: %v", err)
+		}
+	})
+
+	t.Run("server directory wins when both exist", func(t *testing.T) {
+		directory := t.TempDir()
+		path := filepath.Join(directory, "server.yml")
+		if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, theme := range map[string]string{"server.d": "light", "yaml.d": "auto"} {
+			dropinDir := filepath.Join(directory, name)
+			if err := os.Mkdir(dropinDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dropinDir, "settings.yml"), []byte("web:\n  ui:\n    theme: "+theme+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, err := LoadBasic(path)
+		if err != nil {
+			t.Fatalf("LoadBasic() error: %v", err)
+		}
+		if cfg.Web.UI.Theme != "light" {
+			t.Fatalf("theme = %q, want server.d value light", cfg.Web.UI.Theme)
+		}
+		if _, err := os.Stat(filepath.Join(directory, "yaml.d", "settings.yml")); err != nil {
+			t.Fatalf("ignored legacy directory was changed: %v", err)
+		}
+	})
+}
+
 func TestLoadMigratesAreaSectionsIntoAssignedFiles(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
@@ -342,7 +399,7 @@ func TestLoadMigratesAreaSectionsIntoAssignedFiles(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDirectory := filepath.Join(directory, "yaml.d")
+	dropinDirectory := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropinDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +454,7 @@ func TestLoadDropinsRejectsOutsideSymlink(t *testing.T) {
 	if err := os.WriteFile(path, []byte("web:\n  ui:\n    theme: light\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDir := filepath.Join(directory, "yaml.d")
+	dropinDir := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +487,7 @@ func TestLoadIgnoresAndPreservesUnknownConfigurationKeys(t *testing.T) {
 	if cfg.Server.Address != DefaultConfig().Server.Address {
 		t.Fatalf("unknown key changed the server address: %q", cfg.Server.Address)
 	}
-	appData, err := os.ReadFile(filepath.Join(directory, "yaml.d", "app.yml"))
+	appData, err := os.ReadFile(filepath.Join(directory, "server.d", "app.yml"))
 	if err != nil {
 		t.Fatalf("read migrated app.yml: %v", err)
 	}
@@ -532,7 +589,7 @@ func TestLoadCreatesDefaultWhenMissing(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("expected LoadFile() to create the config file: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(tmpDir, "yaml.d")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(tmpDir, "server.d")); !os.IsNotExist(err) {
 		t.Errorf("first run created an area directory: stat error = %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -877,7 +934,7 @@ func TestLegacySecretsInAreaFilesMoveAndAreRemoved(t *testing.T) {
 	if err := os.WriteFile(path, []byte("server:\n  address: 127.0.0.1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDir := filepath.Join(tmpDir, "yaml.d")
+	dropinDir := filepath.Join(tmpDir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

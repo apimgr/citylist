@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}">
-<head>{{.Head}}<link rel="stylesheet" href="{{asset (printf "%s/static/css/public.css" .BaseURL)}}"></head>
-<body data-build-stamp="{{.BuildStamp}}" data-toast-position="{{.ToastPosition}}" data-toast-duration="{{.ToastDuration}}" data-toast-warning-duration="{{.ToastWarningDuration}}">
+<head>{{.Head}}{{if .OfflineVariant}}<meta name="offline-variant" content="{{.OfflineVariant}}">{{end}}<link rel="stylesheet" href="{{asset (printf "%s/static/css/public.css" .BaseURL)}}"></head>
+<body data-build-stamp="{{.BuildStamp}}" data-toast-position="{{.ToastPosition}}" data-toast-duration="{{.ToastDuration}}" data-toast-warning-duration="{{.ToastWarningDuration}}" data-notifications-label="{{t .Lang "pwa.notifications"}}" data-dismiss-label="{{t .Lang "pwa.dismiss"}}" data-copy-text="{{t .Lang "common.copy"}}" data-copied-text="{{t .Lang "common.copied"}}" data-install-app="{{t .Lang "pwa.install_app"}}" data-install-instructions="{{t .Lang "pwa.install_instructions"}}" data-update-available="{{t .Lang "pwa.update_available"}}" data-update-available-dirty="{{t .Lang "pwa.update_available_dirty"}}" data-update-now="{{t .Lang "pwa.update_now"}}" data-later-label="{{t .Lang "pwa.later"}}">
   <a class="skip-link" href="#main-content">{{t .Lang "common.skip_main"}}</a>
   <a class="skip-link" href="#navigation">{{t .Lang "common.skip_navigation"}}</a>
   <div data-js-banner-region>{{.ConsentBanner}}{{.SiteBanners}}</div>

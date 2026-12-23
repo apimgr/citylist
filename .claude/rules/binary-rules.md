@@ -16,7 +16,8 @@
 - Build static binaries with embedded assets, `CGO_ENABLED=0`, required names,
   metadata, linker flags, and all eight platform targets.
 - Implement the server's documented startup, signal, flags, command help,
-  output streams, exit codes, and actual executable-name display.
+  output streams, exit codes, and actual executable-name display. Follow the
+  root startup ordering for DNS TSIG key-file import and privilege dropping.
 - Implement the client CLI, commands, HTTP identity, configuration, setup,
   display modes, completion, output, and auto-update contracts in PART 32.
 - Keep CLI runtime files in the invoking user's prescribed config/data/cache/

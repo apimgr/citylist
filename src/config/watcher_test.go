@@ -46,7 +46,7 @@ func TestConfigurationFilesSignatureTracksConfigDropinsAndAssets(t *testing.T) {
 	if first == second {
 		t.Fatal("server.yml change did not change the signature")
 	}
-	writeWatcherFile(t, filepath.Join(directory, "yaml.d", "branding.yml"), "server:\n  branding:\n    title: Citylist\n")
+	writeWatcherFile(t, filepath.Join(directory, "server.d", "branding.yml"), "server:\n  branding:\n    title: Citylist\n")
 	third, err := configurationFilesSignature(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestConfigurationFilesSignatureTracksConfigDropinsAndAssets(t *testing.T) {
 	if third == fourth {
 		t.Fatal("asset change did not change the signature")
 	}
-	if err := os.Remove(filepath.Join(directory, "yaml.d", "branding.yml")); err != nil {
+	if err := os.Remove(filepath.Join(directory, "server.d", "branding.yml")); err != nil {
 		t.Fatal(err)
 	}
 	fifth, err := configurationFilesSignature(configPath)
@@ -179,7 +179,7 @@ func TestConfigWatcherPreservesLastGoodConfigAfterMalformedDropin(t *testing.T) 
 		t.Fatal(err)
 	}
 	watcher.debounce = 0
-	writeWatcherFile(t, filepath.Join(directory, "yaml.d", "20-invalid.yml"), "server: [not a mapping\n")
+	writeWatcherFile(t, filepath.Join(directory, "server.d", "20-invalid.yml"), "server: [not a mapping\n")
 	if err := watcher.checkForChanges(context.Background()); err == nil {
 		t.Fatal("malformed drop-in was accepted")
 	}

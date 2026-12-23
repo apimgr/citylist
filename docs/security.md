@@ -12,7 +12,7 @@ Global Privacy Control is honored by default. A request with `Sec-GPC: 1` sets a
 
 Do Not Track is disabled by default. Set `web.headers.honor_dnt: true` to honor `DNT: 1` for a request by suppressing behavioral analytics and preference/analytics cookies, recording `compliance.dnt_honored`, and showing a translated notice. DNT does not change the visitor's separate data sale or sharing choice.
 
-Citylist does not store user profiles. Search terms and coordinates are processed to answer the request; the application has no user profile or analytics store. Operators control the deployment, network-level telemetry, and access-log retention. Security reporting points to GitHub's private vulnerability reporting, the contact form, and the configured security email. When no email override is set, the generated `security.txt` uses `security@{fqdn}`.
+Citylist does not store user profiles. Search terms and coordinates are processed to answer the request; the application has no user profile or analytics store. On `/coordinates`, the browser requests device location only after the visitor selects “Use my location”; the resulting coordinates are sent to the nearby-city endpoint for that lookup and are neither retained nor written to access logs. Operators control the deployment, network-level telemetry, and access-log retention. Security reporting points to GitHub's private vulnerability reporting, the contact form, and the configured security email. When no email override is set, the generated `security.txt` uses `security@{fqdn}`.
 
 ## Public security and discovery endpoints
 

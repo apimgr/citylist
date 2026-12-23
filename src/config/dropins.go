@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -32,7 +33,8 @@ func readMergedConfig(path string) ([]byte, error) {
 	}
 	removeNullConfigValues(operatorValues)
 
-	dropins, err := readDropins(filepath.Join(filepath.Dir(path), "yaml.d"))
+	dropinDir := resolveServerDropinDir(filepath.Dir(path))
+	dropins, err := readDropins(dropinDir)
 	if err != nil {
 		return nil, err
 	}
@@ -48,6 +50,35 @@ func readMergedConfig(path string) ([]byte, error) {
 	merged := cloneConfigMap(defaultValues)
 	mergeConfigMap(merged, operatorValues)
 	return yaml.Marshal(merged)
+}
+
+var dropinLayoutWarnings sync.Map
+
+func resolveServerDropinDir(configDir string) string {
+	serverDir := filepath.Join(configDir, "server.d")
+	legacyDir := filepath.Join(configDir, "yaml.d")
+	_, serverErr := os.Lstat(serverDir)
+	_, legacyErr := os.Lstat(legacyDir)
+	serverExists := serverErr == nil
+	legacyExists := legacyErr == nil
+	if serverExists {
+		if legacyExists {
+			if _, loaded := dropinLayoutWarnings.LoadOrStore(filepath.Clean(configDir), true); !loaded {
+				log.Printf("Ignoring legacy configuration directory %s because %s is active", legacyDir, serverDir)
+			}
+		}
+		return serverDir
+	}
+	if legacyExists {
+		if err := os.Rename(legacyDir, serverDir); err == nil {
+			return serverDir
+		}
+		if _, loaded := dropinLayoutWarnings.LoadOrStore(filepath.Clean(configDir), true); !loaded {
+			log.Printf("Could not migrate legacy configuration directory %s; reading it as %s", legacyDir, serverDir)
+		}
+		return legacyDir
+	}
+	return serverDir
 }
 
 func unmarshalConfig(data []byte, cfg *Config) error {
@@ -213,19 +244,23 @@ func readDropins(directory string) ([]configDropin, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("inspect configuration drop-in directory: %w", err)
 	}
-	if !directoryInfo.IsDir() {
+	if !directoryInfo.IsDir() && directoryInfo.Mode()&os.ModeSymlink == 0 {
 		return nil, fmt.Errorf("configuration drop-in path %s is not a directory", directory)
 	}
-	if err := os.MkdirAll(directory, 0700); err != nil {
+	resolvedDirectory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return nil, fmt.Errorf("resolve configuration drop-in directory: %w", err)
+	}
+	if err := os.MkdirAll(resolvedDirectory, 0700); err != nil {
 		return nil, fmt.Errorf("create configuration drop-in directory: %w", err)
 	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		info, statErr := os.Stat(directory)
+	if err := os.Chmod(resolvedDirectory, 0700); err != nil {
+		info, statErr := os.Stat(resolvedDirectory)
 		if statErr != nil || info.Mode().Perm()&0077 != 0 {
 			return nil, fmt.Errorf("secure configuration drop-in directory: %w", err)
 		}
 	}
-	entries, err := os.ReadDir(directory)
+	entries, err := os.ReadDir(resolvedDirectory)
 	if err != nil {
 		return nil, fmt.Errorf("read configuration drop-in directory: %w", err)
 	}
@@ -235,7 +270,7 @@ func readDropins(directory string) ([]configDropin, error) {
 		if strings.HasPrefix(name, ".") || (!strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml")) {
 			continue
 		}
-		candidate := filepath.Join(directory, name)
+		candidate := filepath.Join(resolvedDirectory, name)
 		resolved, err := filepath.EvalSymlinks(candidate)
 		if err != nil {
 			if !os.IsNotExist(err) {
@@ -243,9 +278,9 @@ func readDropins(directory string) ([]configDropin, error) {
 			}
 			continue
 		}
-		relative, err := filepath.Rel(directory, resolved)
+		relative, err := filepath.Rel(resolvedDirectory, resolved)
 		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			log.Printf("Ignoring configuration drop-in outside yaml.d: %s", candidate)
+			log.Printf("Ignoring configuration drop-in outside server.d: %s", candidate)
 			continue
 		}
 		info, err := os.Stat(resolved)

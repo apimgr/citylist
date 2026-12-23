@@ -271,7 +271,7 @@ func redactAccessQuery(raw string) string {
 	}
 	for key := range values {
 		switch strings.ToLower(key) {
-		case "token", "session", "code", "key", "password", "secret", "auth", "pwd", "api_key", "apikey", "access_token", "refresh_token":
+		case "token", "session", "code", "key", "password", "secret", "auth", "pwd", "api_key", "apikey", "access_token", "refresh_token", "lat", "latitude", "lon", "lng", "longitude":
 			for index := range values[key] {
 				values[key][index] = "[redacted]"
 			}

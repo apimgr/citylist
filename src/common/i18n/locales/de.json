@@ -87,7 +87,7 @@
       "no_results": "Keine Städte gefunden",
       "no_zip_found": "Keine Postleitzahl gefunden",
       "zip_found": "Postleitzahl gefunden",
-      "try_again": "Versuchen Sie einen anderen Suchbegriff oder prüfen Sie die Schreibweise.",
+      "try_again": "Keine Ergebnisse für „{query}“. Versuchen Sie einen anderen Suchbegriff oder prüfen Sie die Schreibweise.",
       "query_invalid": "Der Suchtext muss 2 bis 100 Zeichen enthalten.",
       "country_invalid": "Der Ländercode muss aus zwei Buchstaben bestehen.",
       "limit_invalid": "Das Ergebnislimit muss zwischen 1 und 100 liegen.",
@@ -551,7 +551,7 @@
         "data_sold": "Daten können wie unten beschrieben an Dritte weitergegeben oder verkauft werden.",
         "data_not_sold": "Der Dienst verkauft keine personenbezogenen Daten.",
         "collection_title": "Datenerhebung",
-        "collection": "Wir erheben nur Informationen, die für die Bereitstellung und den Schutz des Dienstes erforderlich sind. Mit Einwilligung zur Analyse können dazu besuchte Seiten, verwendete Funktionen, Browser- und Geräteinformationen sowie ein aus der IP-Adresse abgeleitetes ungefähres Land oder eine Region gehören, niemals ein genauer Standort. Zu den technischen Informationen gehören IP-Adressen für Sicherheit und Missbrauchsprävention sowie Token-Kennungen, die als Hashes gespeichert werden. Stadt- und ZIP-Datensätze sind öffentliche Referenzdaten. Kontaktanfragen können Namen, E-Mail-Adresse und Nachricht enthalten; gespeicherte Sicherheitsberichte und Kontaktdaten werden zur Nachverfolgung verschlüsselt. Zahlungsdaten erheben wir nur, wenn der Dienst sie ausdrücklich benötigt, außerdem keine genauen Standortdaten oder Daten von anderen Websites und Apps.",
+        "collection": "Wir erheben nur Informationen, die für die Bereitstellung und den Schutz des Dienstes erforderlich sind. Mit Einwilligung zur Analyse können dazu besuchte Seiten, verwendete Funktionen, Browser- und Geräteinformationen sowie ein aus der IP-Adresse abgeleitetes ungefähres Land oder eine Region gehören, in der Regel jedoch keinen genauen Standort. Wenn Sie „Meinen Standort verwenden“ auswählen, sendet Ihr Browser die Gerätekoordinaten, um nahe Städte zu finden; der Server speichert oder protokolliert diese Koordinaten nicht. Zu den technischen Informationen gehören IP-Adressen für Sicherheit und Missbrauchsprävention sowie Token-Kennungen, die als Hashes gespeichert werden. Stadt- und ZIP-Datensätze sind öffentliche Referenzdaten. Kontaktanfragen können Namen, E-Mail-Adresse und Nachricht enthalten; gespeicherte Sicherheitsberichte und Kontaktdaten werden zur Nachverfolgung verschlüsselt. Zahlungsdaten erheben wir nur, wenn der Dienst sie ausdrücklich benötigt, außerdem keine Daten von anderen Websites und Apps.",
         "usage_title": "Datennutzung",
         "usage_not_sold": "Wir verwenden Daten, um den Dienst bereitzustellen und Abfragen zu beantworten, die Leistung zu verbessern und Fehler zu beheben, Missbrauch zu verhindern und den Dienst zu schützen sowie über Dienstaktualisierungen und Sicherheitswarnungen zu informieren. Produktneuigkeiten versenden wir nur mit Einwilligung. Wir verkaufen niemals Daten und nutzen sie nicht für gezielte Werbung; ohne ausdrückliche Einwilligung geben wir sie nicht weiter, außer wenn dies gesetzlich vorgeschrieben ist.",
         "usage_sold": "Wir verwenden Daten, um den Dienst bereitzustellen und Abfragen zu beantworten, die Leistung zu verbessern und Fehler zu beheben, Missbrauch zu verhindern und den Dienst zu schützen sowie über Dienstaktualisierungen und Sicherheitswarnungen zu informieren. Produktneuigkeiten versenden wir nur mit Einwilligung. Daten können außerdem zu den unten beschriebenen Zwecken an Dritte weitergegeben oder verkauft werden. Sie können unten einen Widerspruch gegen den Verkauf speichern und über den Datenschutzkontakt die Löschung beantragen; weitere Informationen finden Sie unter Ihre Rechte.",
@@ -808,6 +808,7 @@
       "title": "Offline",
       "heading": "Sie sind offline",
       "message": "Diese Seite konnte nicht geladen werden und es ist keine zwischengespeicherte Kopie verfügbar. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "unavailable": "Die Website hat nicht geantwortet.",
       "reload": "Neu laden"
     },
     "api_info": {
