@@ -49,4 +49,4 @@ Webhooks carry notification summaries only. They never receive security-report b
 
 ## Data provenance
 
-The global city JSON and US postal-code archive are embedded in the server binary. Their sources, import scope, snapshot hashes, licenses, and attribution are recorded in [DATA-SOURCES.md](https://github.com/apimgr/citylist/blob/main/DATA-SOURCES.md).
+The global city JSON and US postal-code archive are embedded in the server binary. Their sources, import scope, snapshot hashes, licenses, and attribution are recorded in [Data sources](data-sources.md).

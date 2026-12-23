@@ -120,7 +120,7 @@ See the [API reference](docs/api.md), [integrations guide](docs/integrations.md)
 
 The web application includes about, help, MCP help, contact, security, disclosure policy, researcher acknowledgments, privacy, DPO, terms, preferences, owner-token management, preference sync, and health pages. Discovery includes `/robots.txt`, `/sitemap.xml`, Atom and RSS feeds, `/.well-known/security.txt`, `/.well-known/llms.txt`, and conditional OpenPGP public-key publication.
 
-City records retain GeoNames identifiers. Dataset sources, import scope, snapshot hashes, licenses, and attribution are documented in [DATA-SOURCES.md](DATA-SOURCES.md).
+City records retain GeoNames identifiers. Dataset sources, import scope, snapshot hashes, licenses, and attribution are documented in [Data sources](docs/data-sources.md).
 
 For common setup issues, check the service logs and request `/server/healthz`. The [documentation site](https://apimgr-citylist.readthedocs.io/en/latest/) includes installation, security, API, and integration guidance.
 
@@ -152,4 +152,4 @@ By using this software, you acknowledge that you have read and understood this d
 
 ## License
 
-The Citylist application code is licensed under the [MIT License](LICENSE.md). The bundled datasets retain their own licenses and attribution requirements, described in [DATA-SOURCES.md](DATA-SOURCES.md).
+The Citylist application code is licensed under the [MIT License](LICENSE.md). The bundled datasets retain their own licenses and attribution requirements, described in [Data sources](docs/data-sources.md).

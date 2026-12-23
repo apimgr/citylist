@@ -28,4 +28,4 @@ Citylist is a public, read-only reference API and server-rendered web applicatio
 - [Contribute](development.md)
 - [Translate Citylist](translating.md)
 
-Dataset licenses, snapshot hashes, attribution, and import scope are documented in the repository's [DATA-SOURCES.md](https://github.com/apimgr/citylist/blob/main/DATA-SOURCES.md).
+Dataset licenses, snapshot hashes, attribution, and import scope are documented in [Data sources](data-sources.md).
