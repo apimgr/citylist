@@ -3,7 +3,6 @@
 [![CI](https://github.com/apimgr/citylist/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/citylist/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/apimgr/citylist)](https://github.com/apimgr/citylist/releases)
 [![License](https://img.shields.io/github/license/apimgr/citylist)](LICENSE.md)
-[![Documentation](https://readthedocs.org/projects/apimgr-citylist/badge/?version=latest)](https://apimgr-citylist.readthedocs.io/en/latest/)
 
 ## About
 
@@ -123,7 +122,7 @@ The web application includes about, help, MCP help, contact, security, disclosur
 
 City records retain GeoNames identifiers. Dataset sources, import scope, snapshot hashes, licenses, and attribution are documented in [Data sources](docs/data-sources.md).
 
-For common setup issues, check the service logs and request `/server/healthz`. The [documentation site](https://apimgr-citylist.readthedocs.io/en/latest/) includes installation, security, API, and integration guidance.
+For common setup issues, check the service logs and request `/server/healthz`. The installation, security, API, and integration guides are available in the [`docs/`](docs/index.md) directory.
 
 ## Development
 

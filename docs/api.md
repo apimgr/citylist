@@ -2,6 +2,8 @@
 
 Citylist serves public, read-only geographic data. Lookup endpoints require no visitor account or API key. The default REST prefix is `/api/v1`; the configured version is available in `server.api_version`.
 
+Every `GET` endpoint also accepts `HEAD` with the same route resolution, authentication, status, and representation headers, but no response body or product-state change. Cookies and token state are not issued or refreshed by `HEAD` requests. `Allow` and CORS method lists include `HEAD` wherever they include `GET`.
+
 All successful JSON responses use the `ok`, `data`, and optional `count` envelope. Errors use `ok: false` with an `error` code and human-readable `message`. Requests are bounded and protected by persistent weighted-window rate limits. Anonymous and failed-authentication clearnet requests are counted by client IP; valid Bearer requests are counted per token. Tor requests use the exported circuit ID or one onion-wide bucket, and I2P requests use one I2P-wide bucket. Limited responses include `Retry-After`.
 
 API and server-sent event responses include the public build identifier in `X-Build`. Browser clients compare it with the rendered page stamp to offer a safe reload when the server updates.

@@ -11,10 +11,10 @@
 ## Remaining implementation work
 
 - [ ] Reconcile root files, directory structure, license notices, project memory, and project identity with PARTS 0–5.
-- [ ] Verify configuration defaults, validation, storage, reload, and OS paths against PARTS 4–6 and 12.
+- [ ] Implement and verify PART 5's canonical top-level YAML sections, full in-place legacy-key mapping, configuration precedence, validation, storage, reload, and OS paths against PARTS 4–6 and 12. Keep operator drop-ins intact; never split settings into generated area files.
 - [ ] Verify server and client binaries, commands, runtime paths, privilege behavior, and platform coverage against PARTS 7–8 and 32.
 - [ ] Verify caching, database schema, migrations, security, authentication, rate limits, logging, and secret handling against PARTS 9–11.
-- [ ] Verify health, versioning, route inventory, REST, GraphQL, MCP, OpenAPI, and protocol behavior against PARTS 13–14.
+- [ ] Verify health, versioning, route inventory, REST, GraphQL, MCP, OpenAPI, and protocol behavior against PARTS 13–14; add the required committed generated OpenAPI and GraphQL snapshots, generators, and route/schema drift checks.
 - [ ] Verify TLS, certificates, and certificate renewal behavior against PART 15.
 - [ ] Verify every public server page, template, route, static asset, accessibility behavior, and browser interaction against PART 16 and IDEA.md.
 - [ ] Verify notifications, scheduler, GeoIP, metrics, backup/restore, updater, privilege escalation, and service integration against PARTS 17–24.
