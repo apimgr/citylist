@@ -124,9 +124,9 @@ The following routes are part of Citylist's user-facing product. `{api_version}`
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
 | GET | `/api/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
-| POST | `/api/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| POST | `/api/graphql` | Public | Read-only GraphQL query endpoint; accepts an `application/json` body with `query`, optional JSON `variables`, and `operationName`, or an `application/x-www-form-urlencoded` body with `query` and `operationName`. |
 | GET | `/api/{api_version}/server/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
-| POST | `/api/{api_version}/server/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| POST | `/api/{api_version}/server/graphql` | Public | Read-only GraphQL query endpoint; accepts an `application/json` body with `query`, optional JSON `variables`, and `operationName`, or an `application/x-www-form-urlencoded` body with `query` and `operationName`. |
 | POST | `/api/{api_version}/server/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
 | POST | `/api/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
 | POST | `/mcp` | Bearer token required | MCP Streamable HTTP lookup tools; accepts owner or operator credentials. |
@@ -136,19 +136,16 @@ The following routes are part of Citylist's user-facing product. `{api_version}`
 | GET | `/api/{api_version}/cities/search` | Public | Search by `q`, optional country code and limit. |
 | GET | `/api/{api_version}/cities/{id}` | Public | Look up a GeoNames city ID. |
 | GET | `/api/{api_version}/cities/country/{code}` | Public | List cities by ISO country code. |
-| GET | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from coordinates; POST body is read-only and bounded. |
-| POST | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from coordinates; POST body is read-only and bounded. |
+| GET | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from the `latitude` and `longitude` query parameters. |
+| POST | `/api/{api_version}/cities/coordinates` | Public | Find the nearest city from a bounded JSON body containing `latitude` and `longitude`. |
 | GET | `/api/{api_version}/cities/nearby` | Public | Find nearby cities within a bounded radius. |
 | GET | `/api/{api_version}/zipcodes/{zip}` | Public | Look up a five-digit US ZIP code. |
 | GET | `/api/{api_version}/zipcodes/search` | Public | Search ZIP locations by city and optional state. |
 | GET | `/api/{api_version}/zipcodes/state/{state}` | Public | Paginated ZIP locations by state. |
 | GET | `/api/{api_version}/zipcodes/nearby` | Public | Find ZIP locations near coordinates. |
 | GET | `/api/{api_version}/random` | Public | Return a random city as JSON or text. |
-| GET | `/api/{api_version}/random.txt` | Public | Return a random city as JSON or text. |
 | GET | `/api/{api_version}/stats` | Public | Dataset statistics as JSON or text. |
-| GET | `/api/{api_version}/stats.txt` | Public | Dataset statistics as JSON or text. |
 | GET | `/api/{api_version}/count` | Public | City count as JSON or text. |
-| GET | `/api/{api_version}/count.txt` | Public | City count as JSON or text. |
 | GET | `/api/{api_version}/server/about` | Public | JSON or negotiated text mirrors of informational pages. |
 | GET | `/api/{api_version}/server/help` | Public | JSON or negotiated text mirrors of informational pages. |
 | GET | `/api/{api_version}/server/help/mcp` | Public | JSON or negotiated text mirrors of informational pages. |

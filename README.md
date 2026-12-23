@@ -103,7 +103,8 @@ Public geographic lookups do not require authentication and never mutate the emb
 | `GET /api/v1/zipcodes/search` | Search ZIP locations. |
 | `GET /api/v1/server/healthz` | Public machine-readable health response. |
 | `GET /api/v1/server/swagger` | OpenAPI JSON document. |
-| `GET`, `POST /api/graphql` | Read-only GraphQL endpoint. GET accepts `query`, optional JSON `variables`, and `operationName`. |
+| `GET /api/graphql` | Read-only GraphQL endpoint. Accepts `query`, optional JSON `variables`, and `operationName` as query parameters. |
+| `POST /api/graphql` | Read-only GraphQL endpoint. Accepts a JSON body with `query`, optional `variables`, and `operationName`, or a form body with `query` and `operationName`. |
 | `POST /api/v1/server/mcp` | MCP Streamable HTTP endpoint; Bearer token required. |
 
 OpenAPI documentation is at `/server/docs/swagger`; the GraphQL explorer is at `/server/docs/graphql`. MCP also accepts `/api/mcp` and `/mcp`. To make a request, replace `YOUR_SERVER` with the server's origin:
