@@ -122,8 +122,6 @@ City and ZIP lookup requests use only the embedded datasets and never call upstr
 The following routes are part of Citylist's user-facing product. `{api_version}` is the configured version segment (default `v1`). Public geographic lookups do not require a token and never mutate city or ZIP data. Browser preference and contact forms use CSRF protection. API preference operations affect only the caller's guest preference cookies; owner-token API operations require a primary owner Bearer token unless otherwise noted. JSON uses the `ok`/`data` envelope where applicable; supported pages and APIs negotiate text when requested.
 
 | Method | Path | Auth | Purpose and request/response summary |
-
-| Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
 | GET | `/api/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
 | POST | `/api/graphql` | Public | Read-only GraphQL query endpoint; GET accepts `query`, optional JSON `variables`, and `operationName`. |
@@ -191,6 +189,7 @@ Citylist provides server-rendered city search and coordinate lookup pages. The r
 | `/` | GET | City lookup home page | Public | Search for a city or ZIP code from the home page. | N/A | N/A |
 | `/search` | GET | City and ZIP search page | Public | Search city and ZIP records by name and optional filters. | N/A | `/api/{api_version}/cities/search` and `/api/{api_version}/zipcodes/search` |
 | `/coordinates` | GET | Coordinate lookup page | Public | Find the nearest city or ZIP location for supplied coordinates. | N/A | `/api/{api_version}/cities/coordinates` |
+
 ### Homepage
 
 - `title`: World Cities Database
