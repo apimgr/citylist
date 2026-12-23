@@ -15,8 +15,9 @@
 
 ## CRITICAL - ALWAYS DO
 
-- Maintain the required provider configurations and equivalent build, test,
-  security, release, and image workflows for the project's actual provider.
+- Maintain every provider configuration required by PART 27, including
+  GitHub Actions, GitLab CI, Gitea Actions, Forgejo Actions, and Jenkins, with
+  equivalent build, test, security, release, and image workflows.
 - Use explicit commands and inline environment variables in CI; build the
   binaries and artifacts that exist in the repository.
 - Pin and verify dependencies/actions according to the current CI conventions;

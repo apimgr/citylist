@@ -24,8 +24,10 @@
   docs and translations, and verify with the prescribed project gates.
 - If AI.md appears wrong, flag the issue for template review; do not edit it.
   Record deviations only when explicitly approved and in the specified file.
-- Keep TODO.AI.md limited to unfinished work; remove completed items in the
-  same change. Follow project temp, security, and commit rules.
+- Keep TODO.AI.md limited to unfinished work; remove each completed item in
+  the same change that completes it. Keep human-owned TODO.md items and mark
+  matching work complete in place. Follow project temp, security, and commit
+  rules.
 - Keep each `.claude/rules/*.md` summary current with its assigned PARTs,
   required sections, and maximum 200 lines. Regenerate after AI.md changes.
 

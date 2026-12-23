@@ -37,7 +37,7 @@ If the embedded postal dataset cannot be loaded, ZIP routes return `503` with th
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/v1/` | API description and discovered API endpoints. |
+| `GET /api/v1` | API description and discovered API endpoints. This is the canonical API root; requests ending in `/` are normalized with a permanent redirect. |
 | `GET /api/v1/stats` | Dataset statistics. |
 | `GET /api/v1/stats.txt` | Explicit plain-text statistics endpoint. |
 | `GET /api/v1/count` | City count. |

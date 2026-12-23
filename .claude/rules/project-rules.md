@@ -16,6 +16,8 @@
 
 - Keep the project profile, directory structure, required files, naming,
   `.gitignore`, and `.dockerignore` aligned with PART 3.
+- Use uppercase Markdown filenames for root and `.github/` project files;
+  use lowercase snake_case Markdown filenames under `docs/` and `.claude/`.
 - Preserve MIT project licensing and required third-party attribution in
   LICENSE.md and distributed artifacts.
 - Resolve config, data, cache, state, log, and privileged paths using PART 4;
