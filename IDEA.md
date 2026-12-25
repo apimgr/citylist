@@ -183,9 +183,9 @@ Citylist provides server-rendered city search and coordinate lookup pages. The r
 
 | Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
 |------|--------|----------------|------|---------|-------------|------------------|
-| `/` | GET | City lookup home page | Public | Search for a city or ZIP code from the home page. | N/A | N/A |
+| `/` | GET | City lookup home page | Public | Search for a city or ZIP code from the home page. | N/A | `/api/{api_version}/homepage` |
 | `/search` | GET | City and ZIP search page | Public | Search city and ZIP records by name and optional filters. | N/A | `/api/{api_version}/cities/search` and `/api/{api_version}/zipcodes/search` |
-| `/coordinates` | GET | Coordinate lookup page | Public | Find the nearest city or ZIP location for supplied coordinates. | N/A | `/api/{api_version}/cities/coordinates` |
+| `/coordinates` | GET | Coordinate lookup page | Public | Find the nearest city or ZIP location for supplied coordinates. | N/A | `/api/{api_version}/cities/coordinates` and `/api/{api_version}/zipcodes/nearby` |
 
 ### Homepage
 

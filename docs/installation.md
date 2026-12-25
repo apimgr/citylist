@@ -49,7 +49,7 @@ The required companion `citylist-cli` has matching OS/architecture release asset
 
 ## Run the server
 
-Run `citylist --help` for options. On a native first start, Citylist selects an unused port from `64000–64999` and saves it in `server.yml`; inside a container, it listens on port `80` unless `PORT` overrides it. The default bind address is `[::]`. Use `--address` and `--port` to override the listener. The server creates `server.yml` and `secrets.yml` on first startup. SQLite creates `server.db`; a remote libSQL installation creates a separate local `cache.db` only when its optional cache is enabled. See [Configuration](configuration.md) for platform paths and directory overrides.
+Run `citylist --help` for options. On a native first start, Citylist selects an unused port from `64000–64999` and saves it in `server.yml`; inside a container, it listens on port `80` unless `PORT` overrides it. The default bind address is `[::]`. Use `--address` and `--port` to override the listener. The server creates `server.yml` and `secrets.yml` on first startup. SQLite creates `db`; a remote libSQL installation creates a separate local `cache.db` only when its optional cache is enabled. See [Configuration](configuration.md) for platform paths and directory overrides.
 
 On first startup, the server prints the generated operator token once to standard output. Store it securely. Public city and ZIP lookups remain anonymous. MCP and operator-only maintenance require a Bearer token; for MCP, issue an owner token and create a separate linked token for each client instead of using the operator token.
 
