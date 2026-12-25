@@ -84,7 +84,7 @@ On startup, Citylist renames `yaml.d/` to `server.d/` when `server.d/` does not 
 
 ## Reference
 
-The owner-token cookie name is the stable `owner_token` project variable in `IDEA.md` (`citylist_owner_token_lgqdhqtw`); it is not operator-editable.
+Citylist has no configurable well-known settings. Its `/.well-known/` resources are fixed routes, and `healthz.root.enabled` is the public health alias toggle. The owner-token cookie name is the stable `owner_token` project variable in `IDEA.md` (`citylist_owner_token_lgqdhqtw`); it is not operator-editable.
 
 | YAML path | Type | Default | Restart | Description and current behavior |
 |---|---|---|---|---|
@@ -98,7 +98,7 @@ The owner-token cookie name is the stable `owner_token` project variable in `IDE
 | `cache.dir` | string | platform default | Yes | Application cache directory. |
 | `log.dir` | string | platform default | Yes | Application log directory. |
 | `backup.dir` | string | platform default | Yes | Backup archive directory. |
-| `server.fqdn` | string | empty | No | Public hostname used for the optional `Canonical` line in `/.well-known/security.txt` and MCP origin validation. |
+| `server.fqdn` | string | detected host name | No | Public hostname used for the optional `Canonical` line in `/.well-known/security.txt` and MCP origin validation; `DOMAIN` can set it during first-run initialization. |
 | `server.token` | string | generated | No | Operator bearer token. Runtime value is stored only in `secrets.yml`, never `server.yml`; it authenticates operator checks and MCP requests. |
 | `security.encryption_key` | string | generated | No | Base64-encoded 32-byte encryption key stored only in `secrets.yml`; encrypts recoverable owner and linked token values at rest. |
 | `security.encryption_key_version` | integer | `1` | No | Version of the encryption key stored in `secrets.yml`. |
