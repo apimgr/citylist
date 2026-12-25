@@ -186,6 +186,11 @@ func (s *Server) handleContactPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyRobotsHeader(w, r)
+	if isHeadRequest(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	lang := i18n.LangFromRequest(r)
 	securityID := strings.TrimSpace(r.URL.Query().Get("security_id"))
 	security := securityID != "" && s.validSecurityID(r.Context(), securityID)
@@ -411,7 +416,7 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 				for _, featureKey := range []string{"pages.about.feature_search", "pages.about.feature_lookup", "pages.about.feature_browser", "pages.about.feature_apis", "pages.about.feature_cli", "pages.about.feature_tokens"} {
 					builtIn.WriteString("- " + i18n.Translate(lang, featureKey) + "\n")
 				}
-				builtIn.WriteString("\n## " + i18n.Translate(lang, "pages.about.links_title") + "\n\n- [GitHub](https://github.com/apimgr/citylist)\n- [Documentation](https://apimgr-citylist.readthedocs.io)\n")
+				builtIn.WriteString("\n## " + i18n.Translate(lang, "pages.about.links_title") + "\n\n- [GitHub](https://github.com/apimgr/citylist)\n")
 				source, format = builtIn.String(), "markdown"
 			}
 			s.respondJSON(w, http.StatusOK, map[string]interface{}{"title": title, "content": source, "format": format})
@@ -503,7 +508,7 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 				output.WriteString("- " + i18n.Translate(lang, key) + "\n")
 			}
 			output.WriteString("\n" + i18n.Translate(lang, "pages.about.version_title") + ": " + s.version + " (" + buildDate + ")\n")
-			output.WriteString("\n" + i18n.Translate(lang, "pages.about.links_title") + "\n- https://github.com/apimgr/citylist\n- https://apimgr-citylist.readthedocs.io\n")
+			output.WriteString("\n" + i18n.Translate(lang, "pages.about.links_title") + "\n- https://github.com/apimgr/citylist\n")
 			output.WriteString("\n<a href=\"https://db-ip.com/\">IP Geolocation by DB-IP</a>\n")
 			output.WriteString("\nGeoNames city and postal-code data: https://www.geonames.org/export/ (CC BY 4.0)\n")
 			if _, source := s.operatorPageSource(r, "about"); strings.TrimSpace(source) != "" {
@@ -591,7 +596,7 @@ func (s *Server) publicPageWithDetails(w http.ResponseWriter, r *http.Request, t
 			if titleKey != "pages.about.title" {
 				return nil
 			}
-			return []hubPage{{Path: "https://github.com/apimgr/citylist", Title: i18n.Translate(lang, "pages.about.github")}, {Path: "https://apimgr-citylist.readthedocs.io", Title: i18n.Translate(lang, "pages.about.documentation")}}
+			return []hubPage{{Path: "https://github.com/apimgr/citylist", Title: i18n.Translate(lang, "pages.about.github")}}
 		}(),
 		CCPAOptOut: func() bool {
 			cookie, err := r.Cookie("ccpa_opt_out")

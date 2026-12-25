@@ -1351,7 +1351,7 @@ func (s *Server) handleSecurityReportStatus(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
+		w.Header().Set("Allow", "GET, HEAD")
 		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
@@ -1372,6 +1372,9 @@ func (s *Server) handleSecurityReportStatus(w http.ResponseWriter, r *http.Reque
 		}
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(hex.EncodeToString(hash[:]))) != 1 || lastUsed.Valid && lastUsed.String == time.Now().UTC().Format("2006-01-02") || closed.Valid && closed.Time.Add(30*24*time.Hour).Before(time.Now()) {
 			return sql.ErrNoRows
+		}
+		if isHeadRequest(r) {
+			return nil
 		}
 		result, err := tx.ExecContext(r.Context(), `UPDATE security_reports SET token_last_used = date('now') WHERE tracking_id = ? AND token_hash = ? AND (token_last_used IS NULL OR token_last_used < date('now'))`, trackingID, hex.EncodeToString(hash[:]))
 		if err != nil {
@@ -2004,7 +2007,7 @@ func buildContactMIME(message contactMailMessage, fqdn string) ([]byte, error) {
 	if message.ReplyTo != "" {
 		fmt.Fprintf(&output, "Reply-To: <%s>\r\n", message.ReplyTo)
 	}
-			fmt.Fprintf(&output, "Subject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n", mime.QEncoding.Encode("UTF-8", message.Subject), time.Now().UTC().Format(time.RFC1123Z), messageID, fqdn)
+	fmt.Fprintf(&output, "Subject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n", mime.QEncoding.Encode("UTF-8", message.Subject), time.Now().UTC().Format(time.RFC1123Z), messageID, fqdn)
 	if len(message.Attachment) == 0 {
 		output.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 		encoder := quotedprintable.NewWriter(&output)

@@ -51,8 +51,7 @@ func Load(args []string) (ServerConfig, error) {
 	configFlag.BoolVar(&help, "help", false, "")
 	configFlag.BoolVar(&help, "h", false, "")
 	configFlag.BoolVar(&debug, "debug", false, "")
-	i2p := configFlag.String("i2p", "", "")
-	parsedArgs := normalizeOptionalBoolFlag(args, "--i2p")
+	parsedArgs := args
 	if command, ok := commandHelp(parsedArgs, "shell", "service", "maintenance", "update"); ok {
 		cfg := DefaultConfig().Server
 		cfg.HelpRequested = true
@@ -76,11 +75,6 @@ func Load(args []string) (ServerConfig, error) {
 	}
 	if err := configFlag.Parse(parsedArgs); err != nil {
 		return ServerConfig{}, err
-	}
-	if flagWasSet(configFlag, "i2p") {
-		if _, err := ParseBool(*i2p, false); err != nil {
-			return ServerConfig{}, errors.New("--i2p must be a recognized boolean value")
-		}
 	}
 	if *color != "auto" && *color != "yes" && *color != "no" {
 		return ServerConfig{}, errors.New("--color must be auto, yes, or no")
@@ -159,13 +153,11 @@ func Load(args []string) (ServerConfig, error) {
 	serverConfig.HelpRequested = help
 	serverConfig.IncludeSSL = includeSSL
 	serverConfig.IncludeData = includeData
-	serverConfig.I2PFlagValue = *i2p
 	serverConfig.PortExplicit = flagWasSet(configFlag, "port")
 	serverConfig.AddressExplicit = flagWasSet(configFlag, "address")
 	serverConfig.BaseURLExplicit = flagWasSet(configFlag, "baseurl")
 	serverConfig.DebugExplicit = flagWasSet(configFlag, "debug")
 	serverConfig.UpdateExplicit = flagWasSet(configFlag, "update")
-	serverConfig.I2PExplicit = flagWasSet(configFlag, "i2p")
 	serverConfig.PortFromEnv = !flagWasSet(configFlag, "port") && os.Getenv("PORT") != ""
 	serverConfig.AddressFromEnv = !flagWasSet(configFlag, "address") && (os.Getenv("BIND_ADDRESS") != "" || os.Getenv("LISTEN") != "")
 	serverConfig.DaemonChild = os.Getenv("_DAEMON_CHILD") == "1"
@@ -216,22 +208,4 @@ func commandHelp(args []string, commands ...string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func normalizeOptionalBoolFlag(args []string, name string) []string {
-	normalized := make([]string, 0, len(args))
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		if arg != name {
-			normalized = append(normalized, arg)
-			continue
-		}
-		value := "true"
-		if index+1 < len(args) && !strings.HasPrefix(args[index+1], "-") {
-			index++
-			value = args[index]
-		}
-		normalized = append(normalized, name+"="+value)
-	}
-	return normalized
 }

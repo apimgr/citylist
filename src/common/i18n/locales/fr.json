@@ -165,14 +165,16 @@
           "Query": "Requêtes en lecture seule sur les données des villes et des codes ZIP.",
           "City": "Enregistrement d’une ville du jeu mondial intégré.",
           "Zipcode": "Enregistrement d’un code ZIP des États-Unis du jeu intégré.",
-          "Coordinates": "Latitude et longitude géographiques en degrés décimaux."
+          "Coordinates": "Latitude et longitude géographiques en degrés décimaux.",
+          "generated": "Type de réponse structuré de l’API publique Citylist."
         },
         "queries": {
           "cities": "Lister ou rechercher des villes, avec un filtre facultatif par pays.",
           "cityByID": "Rechercher une ville par son identifiant GeoNames.",
           "nearestCity": "Trouver la ville la plus proche de coordonnées géographiques.",
           "zipcode": "Rechercher un code ZIP des États-Unis.",
-          "zipcodes": "Rechercher des codes ZIP des États-Unis par ville et État facultatif."
+          "zipcodes": "Rechercher des codes ZIP des États-Unis par ville et État facultatif.",
+          "generated": "Requête publique en lecture seule de l’API."
         },
         "arguments": {
           "search": "Texte de recherche pour les villes ou codes ZIP.",
@@ -195,7 +197,8 @@
           "zipcode_lat": "Latitude en degrés décimaux.",
           "zipcode_lon": "Longitude en degrés décimaux.",
           "coordinates_lat": "Latitude en degrés décimaux.",
-          "coordinates_lon": "Longitude en degrés décimaux."
+          "coordinates_lon": "Longitude en degrés décimaux.",
+          "generated": "Valeur renvoyée dans la réponse de l’API."
         }
       }
     },
@@ -1170,7 +1173,6 @@
       "error_load_config": "Échec du chargement de la configuration : {error}",
       "error_configure_logging": "Échec de la configuration de la journalisation : {error}",
       "error_configure_access_logging": "Échec de la configuration de la journalisation des accès : {error}",
-      "error_i2p_setting": "Paramètre I2P non valide : {error}",
       "error_save_listener_config": "Échec de l'enregistrement de la configuration de l'écouteur de première exécution : {error}",
       "startup_initial_token": "Jeton d'opérateur initial (enregistrer cette valeur) : {token}",
       "error_print_initial_token": "Impossible d'imprimer le jeton d'opérateur initial",
@@ -1201,7 +1203,6 @@
       "startup_listening": "Démarrage du serveur citylist sur {address}",
       "error_server": "Erreur de serveur : {error}",
       "error_close_database": "Échec de la fermeture de la base de données : {error}",
-      "help": "{binary} {version} - Service de recherche de villes mondiales et de codes postaux américains\n\nUtilisation :\n  {binary} [flags]\n\nInformations :\n  -h, --help Afficher l'aide\n  -v, --version Afficher la version\n      --status Afficher l'état et la santé du serveur\n\nIntégration du shell :\n      Complétions --shell [SHELL] Complétions du shell d'impression\n      --shell init [SHELL] Commande d'initialisation du shell d'impression\n      --shell --help Afficher l'aide du shell\n\nConfiguration du serveur :\n      --mode {production|development|debug} Mode application\n      Répertoire de configuration --config DIR\n      --data DIR Répertoire de données\n      Répertoire de cache --cache DIR\n      Répertoire des journaux --log DIR\n      Répertoire de sauvegarde --backup DIR\n      FICHIER --pid Chemin du fichier PID\n      --address ADDR Adresse d'écoute (par défaut : [::])\n      --port PORT Port d'écoute (par défaut : aléatoire 64000-64999, 80 dans le conteneur)\n      --i2p[=BOOL] Activer ou désactiver le site eep I2P en option\n      --baseurl PATH Préfixe du chemin de l'URL (par défaut : /)\n      --daemon Exécuter en tant que démon\n      --debug Activer la journalisation du débogage\n      --color {auto|yes|no} Sortie couleur (par défaut : auto)\n      --lang CODE Langue de sortie (par défaut : auto)\n\nGestion des services :\n      Gestion des services --service CMD (exécutez --service --help pour plus de détails)\n      Opérations de maintenance --maintenance CMD (exécutez --maintenance --help pour plus de détails)\n      --update [CMD] Vérifiez ou installez les mises à jour (exécutez --update --help pour plus de détails)\n\nExécutez « {binary} <flag> --help » (par exemple « {binary} --service --help ») pour les détails de la commande.",
       "maintenance_help": "Commandes d'entretien :\n  Sauvegarde --maintenance [file]\n  --maintenance restaurer <file>\n  Mise à jour --maintenance [check|yes|branch {stable|beta|devel}]\n  Mode --maintenance\n  Configuration de --maintenance\n  --maintenance pgp {generate|rotate|publish|export|import|delete}\n  Jeton --maintenance {list|revoke <prefix> [--yes]}\n  Rotation secrète --maintenance <name>\n  Données --maintenance {export|delete} --owner <prefix>\n  Rapport de conformité --maintenance\n\nL'exportation, l'importation, la rotation des secrets et la révocation des jetons PGP nécessitent l'autorisation de l'opérateur et une confirmation tapée.\nLa révocation du jeton et la suppression des données acceptent --yes pour ignorer la confirmation saisie dans les scripts.",
       "service_help": "Commandes de gestion des services :\n\nstart - Démarrer le service\nstop - Arrêter le service\nrestart - Redémarrer le service\nreload - Recharger la configuration sans redémarrer\n\n--install - Installer, activer et démarrer le service\n--disable - Arrêter et désactiver le service (conserve les données)\n--uninstall - Arrêtez, désactivez et supprimez tout (conserve le binaire)\n\nStatut actuel :",
       "service_status_unavailable": "Statut indisponible : {error}",

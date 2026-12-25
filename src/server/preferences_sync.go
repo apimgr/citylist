@@ -28,7 +28,7 @@ type preferenceState struct {
 func (s *Server) handlePreferencesSyncAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
@@ -43,7 +43,7 @@ func (s *Server) handlePreferencesSyncAPI(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handlePreferencesSyncImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}
@@ -96,7 +96,7 @@ func (s *Server) handlePreferencesAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		s.respondJSON(w, http.StatusOK, APIResponse{Success: true, Data: result})
 	default:
-		w.Header().Set("Allow", "GET, POST")
+		w.Header().Set("Allow", "GET, HEAD, POST")
 		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 	}
 }
@@ -104,7 +104,7 @@ func (s *Server) handlePreferencesAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePreferencesImportAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 		s.respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 		return
 	}

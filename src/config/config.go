@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	pathpkg "path"
@@ -29,14 +30,15 @@ var (
 
 // Config holds the application configuration
 type Config struct {
-	Server             ServerConfig `yaml:"server"`
-	CLI                CLIConfig    `yaml:"cli"`
-	Web                WebConfig    `yaml:"web"`
-	Data               DataConfig   `yaml:"data"`
-	Output             OutputConfig `yaml:"output"`
-	InitialToken       string       `yaml:"-"`
-	GeneratedSecrets   []string     `yaml:"-"`
-	ServerTokenInvalid bool         `yaml:"-"`
+	Server                ServerConfig `yaml:"server"`
+	CLI                   CLIConfig    `yaml:"cli"`
+	Web                   WebConfig    `yaml:"web"`
+	Data                  DataConfig   `yaml:"data"`
+	Output                OutputConfig `yaml:"output"`
+	InitialToken          string       `yaml:"-"`
+	GeneratedSecrets      []string     `yaml:"-"`
+	ServerTokenInvalid    bool         `yaml:"-"`
+	ConfigMigrationFailed bool         `yaml:"-"`
 }
 
 // CLIConfig contains settings for serving operator-provisioned CLI releases.
@@ -91,7 +93,32 @@ type SecurityBlocklistSource struct {
 
 // GeoIPConfig controls the GeoIP feature without storing its databases in YAML.
 type GeoIPConfig struct {
-	Enabled bool `yaml:"enabled"`
+	Enabled             bool                `yaml:"-"`
+	DenyCountries       []string            `yaml:"deny_countries"`
+	AllowCountries      []string            `yaml:"allow_countries"`
+	UnknownBehavior     string              `yaml:"unknown_behavior"`
+	TorBehavior         string              `yaml:"tor_behavior"`
+	ContentRestrictions map[string][]string `yaml:"content_restrictions"`
+	Presets             map[string][]string `yaml:"presets"`
+}
+
+type URLDetectionConfig struct {
+	Learning     bool   `yaml:"learning"`
+	MinSamples   int    `yaml:"min_samples"`
+	SampleWindow string `yaml:"sample_window"`
+	LogChanges   bool   `yaml:"log_changes"`
+	LiveReload   bool   `yaml:"live_reload"`
+}
+
+type CompressionConfig struct {
+	Enabled bool     `yaml:"enabled"`
+	Level   int      `yaml:"level"`
+	Types   []string `yaml:"types"`
+}
+
+type AllowlistEntry struct {
+	CIDR        string `yaml:"cidr"`
+	Description string `yaml:"description,omitempty"`
 }
 
 // WebConfig contains public web behavior configured under web.*.
@@ -236,8 +263,6 @@ type ServerConfig struct {
 	BaseURLExplicit    bool                      `yaml:"-"`
 	DebugExplicit      bool                      `yaml:"-"`
 	UpdateExplicit     bool                      `yaml:"-"`
-	I2PExplicit        bool                      `yaml:"-"`
-	I2PFlagValue       string                    `yaml:"-"`
 	PortFromEnv        bool                      `yaml:"-"`
 	AddressFromEnv     bool                      `yaml:"-"`
 	DaemonChild        bool                      `yaml:"-"`
@@ -280,6 +305,8 @@ type ServerConfig struct {
 	Tracking           TrackingConfig            `yaml:"tracking"`
 	SEO                SEOConfig                 `yaml:"seo"`
 	GeoIP              GeoIPConfig               `yaml:"geoip"`
+	URLDetection       URLDetectionConfig        `yaml:"url_detection"`
+	Compression        CompressionConfig         `yaml:"compression"`
 }
 
 type RateLimitConfig struct {
@@ -871,19 +898,23 @@ type I18nConfig struct {
 
 // DatabaseConfig holds the local database driver and pool settings.
 type DatabaseConfig struct {
-	Driver string              `yaml:"driver"`
-	URL    string              `yaml:"url,omitempty"`
-	Token  string              `yaml:"token,omitempty"`
+	Driver   string              `yaml:"driver"`
+	Host     string              `yaml:"host,omitempty"`
+	Port     int                 `yaml:"port,omitempty"`
+	Name     string              `yaml:"name,omitempty"`
+	Username string              `yaml:"username,omitempty"`
+	Password string              `yaml:"password,omitempty"`
+	SSLMode  string              `yaml:"sslmode,omitempty"`
+	URL      string              `yaml:"url,omitempty"`
+	Token    string              `yaml:"token,omitempty"`
 	Cache  DatabaseCacheConfig `yaml:"cache"`
 	Pool   DatabasePoolConfig  `yaml:"pool"`
 }
 
-// DatabaseCacheConfig controls the optional local SQLite read replica for libSQL.
+// DatabaseCacheConfig controls the local SQLite mirror for any remote database.
 type DatabaseCacheConfig struct {
-	Enabled      bool   `yaml:"enabled"`
 	Path         string `yaml:"path"`
 	SyncInterval string `yaml:"sync_interval"`
-	OfflineMode  bool   `yaml:"offline_mode"`
 	MaxAge       string `yaml:"max_age"`
 }
 
@@ -894,9 +925,24 @@ func NormalizeDatabaseDriver(driver string) string {
 		return "sqlite"
 	case "libsql", "turso":
 		return "libsql"
+	case "postgres", "pgsql", "postgresql":
+		return "postgres"
+	case "mysql", "mariadb":
+		return "mysql"
+	case "mssql":
+		return "mssql"
 	default:
 		return strings.ToLower(strings.TrimSpace(driver))
 	}
+}
+
+func quoteLibPQValue(value string) string {
+	if value == "" {
+		return "''"
+	}
+	value = strings.ReplaceAll(value, "\\", "\\\\")
+	value = strings.ReplaceAll(value, "'", "\\'")
+	return "'" + value + "'"
 }
 
 // NormalizeDatabaseConfig applies URL scheme precedence and validates remote URLs.
@@ -904,7 +950,19 @@ func NormalizeDatabaseConfig(cfg *DatabaseConfig) error {
 	if cfg == nil {
 		return fmt.Errorf("database configuration is required")
 	}
-	driver := NormalizeDatabaseDriver(cfg.Driver)
+	rawDriver := strings.TrimSpace(cfg.Driver)
+	driver := NormalizeDatabaseDriver(rawDriver)
+	if strings.TrimSpace(cfg.URL) == "" && strings.TrimSpace(cfg.Host) != "" {
+		host := strings.TrimSpace(cfg.Host)
+		parsedHost, parseErr := url.Parse(host)
+		isSQLitePath := filepath.IsAbs(host) || (parseErr == nil && strings.EqualFold(parsedHost.Scheme, "file"))
+		if driver == "sqlite" && !isSQLitePath {
+			return fmt.Errorf("server.database.driver is required for a database host; use sqlite only with an absolute file path")
+		}
+		if rawDriver == "" && isSQLitePath {
+			driver = "sqlite"
+		}
+	}
 	if cfg.URL != "" {
 		parsed, err := url.Parse(strings.TrimSpace(cfg.URL))
 		if err != nil {
@@ -913,6 +971,12 @@ func NormalizeDatabaseConfig(cfg *DatabaseConfig) error {
 		switch strings.ToLower(parsed.Scheme) {
 		case "libsql", "https":
 			driver = "libsql"
+		case "postgres", "postgresql":
+			driver = "postgres"
+		case "mysql", "mariadb":
+			driver = "mysql"
+		case "sqlserver", "mssql":
+			driver = "mssql"
 		case "", "file":
 			if driver == "libsql" {
 				return fmt.Errorf("server.database.url must use libsql:// or https:// for the libsql driver")
@@ -922,19 +986,85 @@ func NormalizeDatabaseConfig(cfg *DatabaseConfig) error {
 			return fmt.Errorf("server.database.url uses an unsupported scheme; use the URL form")
 		}
 	}
-	if driver != "sqlite" && driver != "libsql" {
-		return fmt.Errorf("server.database.driver must be sqlite or libsql")
+	if driver != "sqlite" && driver != "libsql" && driver != "postgres" && driver != "mysql" && driver != "mssql" {
+		return fmt.Errorf("server.database.driver must be sqlite, libsql, postgres, mysql, or mssql")
 	}
-	if driver == "libsql" && strings.TrimSpace(cfg.URL) == "" {
-		return fmt.Errorf("libsql driver requires server.database.url: use libsql://host?authToken=xxx or https://host with token field")
-	}
-	if cfg.Cache.Enabled && driver != "libsql" {
-		return fmt.Errorf("server.database.cache.enabled requires the libsql driver")
-	}
-	if cfg.Cache.Enabled {
-		if strings.TrimSpace(cfg.Cache.Path) == "" {
-			return fmt.Errorf("server.database.cache.path is required when cache is enabled")
+	if strings.TrimSpace(cfg.URL) == "" {
+		if cfg.Host == "" {
+			if driver == "libsql" {
+				return fmt.Errorf("libsql driver requires server.database.url or host")
+			}
+		} else {
+			switch driver {
+			case "sqlite":
+				cfg.URL = cfg.Host
+			case "libsql":
+				cfg.URL = "libsql://" + strings.TrimPrefix(cfg.Host, "libsql://")
+			case "postgres":
+				if strings.HasPrefix(cfg.Host, "unix://") {
+					cfg.URL = strings.Join([]string{
+						"host=" + quoteLibPQValue(strings.TrimPrefix(cfg.Host, "unix://")),
+						"port=" + strconv.Itoa(cfg.Port),
+						"dbname=" + quoteLibPQValue(cfg.Name),
+						"user=" + quoteLibPQValue(cfg.Username),
+						"password=" + quoteLibPQValue(cfg.Password),
+						"sslmode=" + quoteLibPQValue(cfg.SSLMode),
+					}, " ")
+				} else {
+					parsed := &url.URL{Scheme: "postgres", Host: cfg.Host, Path: "/" + strings.TrimPrefix(cfg.Name, "/")}
+					if cfg.Username != "" {
+						if cfg.Password != "" {
+							parsed.User = url.UserPassword(cfg.Username, cfg.Password)
+						} else {
+							parsed.User = url.User(cfg.Username)
+						}
+					}
+					if cfg.Port > 0 {
+						parsed.Host = net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+					}
+					if cfg.SSLMode != "" {
+						query := url.Values{}
+						query.Set("sslmode", cfg.SSLMode)
+						parsed.RawQuery = query.Encode()
+					}
+					cfg.URL = parsed.String()
+				}
+			case "mysql":
+				parsed := &url.URL{Scheme: "mysql", Host: cfg.Host, Path: "/" + strings.TrimPrefix(cfg.Name, "/")}
+				if strings.HasPrefix(cfg.Host, "unix://") {
+					parsed.Host = ""
+					query := url.Values{}
+					query.Set("socket", strings.TrimPrefix(cfg.Host, "unix://"))
+					parsed.RawQuery = query.Encode()
+				}
+				if cfg.Username != "" {
+					parsed.User = url.UserPassword(cfg.Username, cfg.Password)
+				}
+				if cfg.Port > 0 && parsed.Host != "" {
+					parsed.Host = net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+				}
+				cfg.URL = parsed.String()
+			case "mssql":
+				parsed := &url.URL{Scheme: "sqlserver", Host: cfg.Host, Path: "/" + strings.TrimPrefix(cfg.Name, "/")}
+				if cfg.Username != "" {
+					parsed.User = url.UserPassword(cfg.Username, cfg.Password)
+				}
+				if cfg.Port > 0 {
+					parsed.Host = net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+				}
+				if cfg.SSLMode != "" {
+					query := url.Values{}
+					query.Set("encrypt", strconv.FormatBool(cfg.SSLMode != "disable"))
+					if cfg.SSLMode == "require" {
+						query.Set("trustservercertificate", "true")
+					}
+					parsed.RawQuery = query.Encode()
+				}
+				cfg.URL = parsed.String()
+			}
 		}
+	}
+	if driver != "sqlite" {
 		syncInterval := strings.TrimSpace(cfg.Cache.SyncInterval)
 		if syncInterval == "" {
 			syncInterval = "30s"
@@ -969,6 +1099,8 @@ type SecurityConfig struct {
 	EncryptionKeyVersion int                      `yaml:"encryption_key_version,omitempty"`
 	Reports              SecurityReportsConfig    `yaml:"reports"`
 	Blocklists           SecurityBlocklistsConfig `yaml:"blocklists"`
+	Allowlist            []AllowlistEntry         `yaml:"allowlist"`
+	BlockedIPs           []AllowlistEntry         `yaml:"blocked_ips"`
 }
 
 type SecurityReportsConfig struct {
@@ -1030,6 +1162,7 @@ type LoggingConfig struct {
 // LogsConfig describes the per-kind log outputs and their shared defaults.
 type LogsConfig struct {
 	Level    string         `yaml:"level"`
+	Compress bool           `yaml:"compress"`
 	Defaults LogDefaults    `yaml:"defaults"`
 	Access   LogKindConfig  `yaml:"access"`
 	Server   LogKindConfig  `yaml:"server"`
@@ -1039,6 +1172,20 @@ type LogsConfig struct {
 	Audit    AuditLogConfig `yaml:"audit"`
 	Security LogKindConfig  `yaml:"security"`
 	Debug    LogKindConfig  `yaml:"debug"`
+	Syslog   SyslogConfig   `yaml:"syslog"`
+}
+
+type SyslogConfig struct {
+	Enabled           bool   `yaml:"enabled"`
+	ForwardDebug      bool   `yaml:"forward_debug"`
+	Address           string `yaml:"address"`
+	Transport         string `yaml:"transport"`
+	AppName           string `yaml:"app_name"`
+	Facility          string `yaml:"facility"`
+	TLSVerifyPeer     bool   `yaml:"tls_verify_peer"`
+	TLSCAFile         string `yaml:"tls_ca_file"`
+	TLSClientCertFile string `yaml:"tls_client_cert_file"`
+	TLSClientKeyFile  string `yaml:"tls_client_key_file"`
 }
 
 // LogDefaults are inherited by log kinds without an explicit value.
@@ -1060,7 +1207,8 @@ type LogKindConfig struct {
 // AuditLogConfig includes category controls specific to the audit log.
 type AuditLogConfig struct {
 	LogKindConfig `yaml:",inline"`
-	Compress      bool           `yaml:"compress"`
+	Compress      *bool          `yaml:"compress,omitempty"`
+	Group         string         `yaml:"group"`
 	Events        AuditLogEvents `yaml:"events"`
 	IncludeUA     bool           `yaml:"include_user_agent"`
 	MaskEmails    *bool          `yaml:"mask_emails,omitempty"`
@@ -1141,7 +1289,13 @@ func DefaultConfig() *Config {
 			Backup:   BackupConfig{Retention: BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "10%"}, DiskThreshold: 90},
 			Restore:  RestoreConfig{MaxArchiveSize: "1G", MaxExpandedSize: "4G", MaxFiles: 10000, MaxFileSize: "512M", MaxRatio: 100},
 			Security: SecurityConfig{Reports: SecurityReportsConfig{RetentionDays: 365}, Blocklists: SecurityBlocklistsConfig{Enabled: true}},
-			GeoIP:    GeoIPConfig{Enabled: true},
+			GeoIP: GeoIPConfig{
+				Enabled: true, DenyCountries: []string{}, AllowCountries: []string{},
+				UnknownBehavior: "allow", TorBehavior: "allow",
+				ContentRestrictions: map[string][]string{}, Presets: map[string][]string{},
+			},
+			URLDetection: URLDetectionConfig{Learning: true, MinSamples: 3, SampleWindow: "5m", LogChanges: true, LiveReload: true},
+			Compression: CompressionConfig{Enabled: true, Level: 5, Types: []string{"text/html", "text/css", "text/javascript", "application/json", "application/xml"}},
 			Update:   UpdateConfig{Branch: "stable"},
 			Scheduler: SchedulerConfig{
 				Timezone: "America/New_York", CatchUpWindow: "1h",
@@ -1260,7 +1414,7 @@ Tool tips and input limits:
 			},
 			Database: DatabaseConfig{
 				Driver: "sqlite",
-				Cache:  DatabaseCacheConfig{OfflineMode: true},
+				Cache:  DatabaseCacheConfig{Path: "${DATA_DIR}/db/cache.db", SyncInterval: "30s", MaxAge: "1h"},
 				Pool: DatabasePoolConfig{
 					MaxOpen:     25,
 					MaxIdle:     5,
@@ -1284,11 +1438,12 @@ Tool tips and input limits:
 			},
 			Logs: LogsConfig{
 				Defaults: LogDefaults{Custom: "", Rotate: "weekly,50MB", Keep: "none"},
+				Syslog: SyslogConfig{Transport: "udp", AppName: "citylist", Facility: "user", TLSVerifyPeer: true},
 				Access:   LogKindConfig{Format: "apache", Rotate: "monthly"},
 				Server:   LogKindConfig{Format: "text"},
 				Error:    LogKindConfig{Format: "text"},
 				Audit: AuditLogConfig{
-					LogKindConfig: LogKindConfig{Enabled: boolValue(true), Format: "json", Rotate: "daily"},
+					LogKindConfig: LogKindConfig{Enabled: boolValue(true), Filename: "audit.log", Format: "json", Rotate: "daily"},
 					Events:        AuditLogEvents{Configuration: true, Security: true, Backup: true, Server: true},
 					MaskEmails:    boolValue(true),
 				},
@@ -1376,11 +1531,18 @@ func LoadFileWithDNSKeyImport(path string, dnsImport *DNSKeyImport) (*Config, er
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	migrationFailed, err := migrateLegacyConfigFilesWithStatus(path)
+	if err != nil {
+		return nil, err
+	}
 	cfg := DefaultConfig()
+	cfg.ConfigMigrationFailed = migrationFailed
 
 	data, err := readMergedConfig(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			// Init-only environment values seed the configuration files once.
+			seedInitEnvironment(cfg)
 			// Create default config file
 			if err := SaveNodeConfig(path, cfg); err != nil {
 				return nil, err
@@ -1405,14 +1567,6 @@ func LoadFileWithDNSKeyImport(path string, dnsImport *DNSKeyImport) (*Config, er
 		return cfg, err
 	}
 	cfg.InitialToken = generated
-	migrateAreaConfig(path)
-	data, err = readMergedConfig(path)
-	if err != nil {
-		return cfg, fmt.Errorf("reload configuration after area migration: %w", err)
-	}
-	if err := unmarshalConfig(data, cfg); err != nil {
-		return cfg, err
-	}
 	if err := loadLegacyMetricsTokens(data, cfg); err != nil {
 		return cfg, err
 	}
@@ -1432,7 +1586,6 @@ func LoadFileWithDNSKeyImport(path string, dnsImport *DNSKeyImport) (*Config, er
 	if err := validateCVEDataSource(cfg.Data.CVE.Source); err != nil {
 		return cfg, err
 	}
-	applySMTPEnvironment(cfg)
 	validateAPIVersion(cfg, path)
 	validateI18n(cfg, path)
 	validateUpdate(cfg, path)
@@ -1442,6 +1595,10 @@ func LoadFileWithDNSKeyImport(path string, dnsImport *DNSKeyImport) (*Config, er
 	validateWebUINotifications(cfg, path)
 	validateTokens(cfg, path)
 	validateMetrics(cfg, path)
+	validateURLDetection(cfg, path)
+	validateGeoIP(cfg, path)
+	validateCompression(cfg, path)
+	validateSecurityAddresses(cfg, path)
 	validateSEO(cfg, path)
 	validateWeb(cfg, path)
 	validatePrivacy(cfg, path)
@@ -1455,6 +1612,141 @@ func LoadFileWithDNSKeyImport(path string, dnsImport *DNSKeyImport) (*Config, er
 	validateSMTP(cfg, path)
 
 	return cfg, nil
+}
+
+func validateURLDetection(cfg *Config, path string) {
+	defaults := DefaultConfig().Server.URLDetection
+	settings := &cfg.Server.URLDetection
+	if settings.MinSamples < 1 || settings.MinSamples > 1000 {
+		log.Printf("Invalid url_detection.min_samples in %s; using defaults", path)
+		settings.MinSamples = defaults.MinSamples
+	}
+	window, err := time.ParseDuration(settings.SampleWindow)
+	if err != nil || window < time.Minute || window > 24*time.Hour {
+		log.Printf("Invalid url_detection.sample_window in %s; using defaults", path)
+		settings.SampleWindow = defaults.SampleWindow
+	}
+}
+
+func validateGeoIP(cfg *Config, path string) {
+	defaults := DefaultConfig().Server.GeoIP
+	geo := &cfg.Server.GeoIP
+	if geo.UnknownBehavior != "allow" && geo.UnknownBehavior != "block" {
+		log.Printf("Invalid geoip.unknown_behavior in %s; using defaults", path)
+		geo.UnknownBehavior = defaults.UnknownBehavior
+	}
+	if geo.TorBehavior != "allow" && geo.TorBehavior != "block" {
+		log.Printf("Invalid geoip.tor_behavior in %s; using defaults", path)
+		geo.TorBehavior = defaults.TorBehavior
+	}
+	for name, codes := range map[string]*[]string{"allow_countries": &geo.AllowCountries, "deny_countries": &geo.DenyCountries} {
+		valid := make([]string, 0, len(*codes))
+		for _, code := range *codes {
+			code = strings.ToUpper(strings.TrimSpace(code))
+			if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+				log.Printf("Invalid geoip.%s entry in %s; ignoring entry", name, path)
+				continue
+			}
+			valid = append(valid, code)
+		}
+		*codes = valid
+	}
+	restrictions := make(map[string][]string, len(geo.ContentRestrictions))
+	for selector, ids := range geo.ContentRestrictions {
+		selector = strings.ToUpper(strings.TrimSpace(selector))
+		if selector != "UNKNOWN" && selector != "TOR" && !validCountryCode(selector) {
+			log.Printf("Invalid geoip.content_restrictions selector in %s; ignoring entry", path)
+			continue
+		}
+		validIDs := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if validGeoIPContentID(id) {
+				validIDs = append(validIDs, id)
+			} else {
+				log.Printf("Invalid geoip.content_restrictions content ID in %s; ignoring entry", path)
+			}
+		}
+		restrictions[selector] = validIDs
+	}
+	geo.ContentRestrictions = restrictions
+}
+
+func validCountryCode(value string) bool {
+	return len(value) == 2 && value[0] >= 'A' && value[0] <= 'Z' && value[1] >= 'A' && value[1] <= 'Z'
+}
+
+func validGeoIPContentID(value string) bool {
+	resource, id, found := strings.Cut(value, ":")
+	if !found || id == "" {
+		return false
+	}
+	switch resource {
+	case "city":
+		if len(id) > 10 || id[0] == '0' {
+			return false
+		}
+		for _, digit := range id {
+			if digit < '0' || digit > '9' {
+				return false
+			}
+		}
+		return true
+	case "zipcode":
+		if len(id) != 5 {
+			return false
+		}
+		for _, digit := range id {
+			if digit < '0' || digit > '9' {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func validateCompression(cfg *Config, path string) {
+	defaults := DefaultConfig().Server.Compression
+	settings := &cfg.Server.Compression
+	if settings.Level < 1 || settings.Level > 9 {
+		log.Printf("Invalid compression.level in %s; using defaults", path)
+		settings.Level = defaults.Level
+	}
+	if len(settings.Types) == 0 {
+		settings.Types = defaults.Types
+	}
+}
+
+func validateSecurityAddresses(cfg *Config, path string) {
+	validIPOrCIDR := func(value string) bool {
+		value = strings.TrimSpace(value)
+		if net.ParseIP(value) != nil {
+			return true
+		}
+		_, _, err := net.ParseCIDR(value)
+		return err == nil
+	}
+	security := &cfg.Server.Security
+	allowlist := make([]AllowlistEntry, 0, len(security.Allowlist))
+	for index, entry := range security.Allowlist {
+		if !validIPOrCIDR(entry.CIDR) {
+			log.Printf("Invalid security.allowlist entry %d field cidr in %s; ignoring entry", index, path)
+			continue
+		}
+		allowlist = append(allowlist, entry)
+	}
+	security.Allowlist = allowlist
+	blocked := make([]AllowlistEntry, 0, len(security.BlockedIPs))
+	for index, entry := range security.BlockedIPs {
+		if !validIPOrCIDR(entry.CIDR) {
+			log.Printf("Invalid security.blocked_ips entry %d field cidr in %s; ignoring entry", index, path)
+			continue
+		}
+		entry.CIDR = strings.TrimSpace(entry.CIDR)
+		blocked = append(blocked, entry)
+	}
+	security.BlockedIPs = blocked
 }
 
 func validateSEO(cfg *Config, path string) {
@@ -1885,31 +2177,63 @@ func validateCVEDataSource(raw string) error {
 	return nil
 }
 
-func applySMTPEnvironment(cfg *Config) {
+func seedInitEnvironment(cfg *Config) {
+	seedI2PEnabledFromEnvironment(cfg)
+	if value := os.Getenv("APPLICATION_NAME"); value != "" {
+		cfg.Server.Branding.Title = value
+	}
+	if value := os.Getenv("APPLICATION_TAGLINE"); value != "" {
+		cfg.Server.Branding.Tagline = value
+	}
+	if value := os.Getenv("DATABASE_URL"); value != "" {
+		cfg.Server.Database.URL = value
+	} else {
+		seedString("DB_TYPE", &cfg.Server.Database.Driver)
+		if cfg.Server.Database.Driver == "" {
+			seedString("DATABASE_DRIVER", &cfg.Server.Database.Driver)
+		}
+		seedString("DB_HOST", &cfg.Server.Database.Host)
+		seedInt("DB_PORT", &cfg.Server.Database.Port)
+		seedString("DB_NAME", &cfg.Server.Database.Name)
+		seedString("DB_USER", &cfg.Server.Database.Username)
+		seedString("DB_PASSWORD", &cfg.Server.Database.Password)
+		seedString("DB_TOKEN", &cfg.Server.Database.Token)
+	}
+	if value := os.Getenv("CACHE_URL"); value != "" {
+		cfg.Server.Cache.URL = value
+	} else {
+		seedString("CACHE_TYPE", &cfg.Server.Cache.Type)
+		seedString("CACHE_HOST", &cfg.Server.Cache.Host)
+		seedInt("CACHE_PORT", &cfg.Server.Cache.Port)
+		seedInt("CACHE_DB", &cfg.Server.Cache.DB)
+		seedString("CACHE_USER", &cfg.Server.Cache.Username)
+		seedString("CACHE_PASSWORD", &cfg.Server.Cache.Password)
+	}
 	smtp := &cfg.Server.Notifications.Email.SMTP
 	from := &cfg.Server.Notifications.Email.From
-	if value := os.Getenv("SMTP_HOST"); value != "" {
-		smtp.Host = value
+	seedString("SMTP_HOST", &smtp.Host)
+	seedInt("SMTP_PORT", &smtp.Port)
+	seedString("SMTP_USERNAME", &smtp.Username)
+	seedString("SMTP_PASSWORD", &smtp.Password)
+	seedString("SMTP_TLS", &smtp.TLS)
+	seedString("SMTP_FROM_NAME", &from.Name)
+	seedString("SMTP_FROM_EMAIL", &from.Email)
+}
+
+func seedString(name string, target *string) {
+	if value, set := os.LookupEnv(name); set && value != "" {
+		*target = value
 	}
-	if value := os.Getenv("SMTP_PORT"); value != "" {
-		if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
-			smtp.Port = port
-		}
+}
+
+func seedInt(name string, target *int) {
+	value := os.Getenv(name)
+	if value == "" {
+		return
 	}
-	if value := os.Getenv("SMTP_USERNAME"); value != "" {
-		smtp.Username = value
-	}
-	if value := os.Getenv("SMTP_PASSWORD"); value != "" {
-		smtp.Password = value
-	}
-	if value := os.Getenv("SMTP_TLS"); value != "" {
-		smtp.TLS = value
-	}
-	if value := os.Getenv("SMTP_FROM_NAME"); value != "" {
-		from.Name = value
-	}
-	if value := os.Getenv("SMTP_FROM_EMAIL"); value != "" {
-		from.Email = value
+	parsed, err := strconv.Atoi(value)
+	if err == nil {
+		*target = parsed
 	}
 }
 
@@ -2135,11 +2459,7 @@ func Save(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	if err := writePrivateFileAtomically(path, append([]byte(nodeConfigHeader), data...)); err != nil {
-		return err
-	}
-	migrateAreaConfigWithPrecedence(path, true)
-	return nil
+	return writePrivateFileAtomically(path, append([]byte(nodeConfigHeader), data...))
 }
 
 // SaveNodeConfig writes only listener and node-specific settings to server.yml.
@@ -2159,7 +2479,7 @@ func SaveNodeConfig(path string, cfg *Config) error {
 		}
 	}
 	for key := range values {
-		if key != "server" {
+		if key != "server" && !nodeRootKeys[key] {
 			delete(values, key)
 		}
 	}
@@ -2174,13 +2494,27 @@ func marshalSafeConfig(cfg *Config) ([]byte, error) {
 	safeConfig := *cfg
 	safeConfig.Server.Token = ""
 	safeConfig.Server.Database.Token = ""
+	safeConfig.Server.Database.Password = ""
+	safeConfig.Server.Cache.Password = ""
 	if databaseURLHasCredential(safeConfig.Server.Database.URL) {
 		safeConfig.Server.Database.URL = ""
+	}
+	if cacheURLHasCredential(safeConfig.Server.Cache.URL) {
+		safeConfig.Server.Cache.URL = ""
 	}
 	safeConfig.Server.Security.EncryptionKey = ""
 	safeConfig.Server.Security.EncryptionKeyVersion = 0
 	safeConfig.Data.CVE.APIKey = ""
 	safeConfig.Server.Notifications.Email.SMTP.Password = ""
 	safeConfig.Server.Pages.Contact.CaptchaSecretKey = ""
-	return yaml.Marshal(&safeConfig)
+	data, err := yaml.Marshal(&safeConfig)
+	if err != nil {
+		return nil, err
+	}
+	values, err := decodeConfigMap(data)
+	if err != nil {
+		return nil, err
+	}
+	normalizeRuntimeConfigLayout(values)
+	return yaml.Marshal(values)
 }

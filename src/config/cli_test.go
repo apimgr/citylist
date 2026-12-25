@@ -1,7 +1,6 @@
 package config
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -74,48 +73,6 @@ func TestLoad(t *testing.T) {
 		}
 	})
 
-	t.Run("normalizes optional I2P flag", func(t *testing.T) {
-		cfg, err := Load([]string{"--i2p"})
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if len(cfg.CommandArgs) != 0 || cfg.I2PFlagValue != "true" || !cfg.I2PExplicit {
-			t.Fatalf("parsed optional I2P flag = %#v", cfg)
-		}
-	})
-
-	t.Run("preserves optional I2P values", func(t *testing.T) {
-		for _, test := range []struct {
-			name string
-			args []string
-			want string
-		}{
-			{name: "space value", args: []string{"--i2p", "no"}, want: "no"},
-			{name: "equals value", args: []string{"--i2p=false"}, want: "false"},
-			{name: "enabled value", args: []string{"--i2p", "enable"}, want: "enable"},
-		} {
-			t.Run(test.name, func(t *testing.T) {
-				cfg, err := Load(test.args)
-				if err != nil {
-					t.Fatalf("Load() error = %v", err)
-				}
-				if cfg.I2PFlagValue != test.want || !cfg.I2PExplicit {
-					t.Fatalf("I2P flag value/explicit = (%q, %t), want (%q, true)", cfg.I2PFlagValue, cfg.I2PExplicit, test.want)
-				}
-			})
-		}
-	})
-
-	t.Run("does not override computed I2P default when absent", func(t *testing.T) {
-		cfg, err := Load(nil)
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if cfg.I2P.Enabled != nil || cfg.I2PExplicit || cfg.I2PFlagValue != "" {
-			t.Fatalf("omitted I2P flag set an override: %#v", cfg.I2P)
-		}
-	})
-
 	t.Run("detects command flag help before value parsing", func(t *testing.T) {
 		for _, args := range [][]string{{"--shell", "--help"}, {"--shell", "help"}, {"--shell", "-h"}} {
 			if got, ok := commandHelp(args, "shell"); !ok || got != "shell" {
@@ -146,28 +103,12 @@ func TestLoad(t *testing.T) {
 		}
 	})
 
-	t.Run("normalizes optional boolean flags", func(t *testing.T) {
-		for _, test := range []struct {
-			args []string
-			want []string
-		}{
-			{args: []string{"--i2p"}, want: []string{"--i2p=true"}},
-			{args: []string{"--i2p", "no", "--help"}, want: []string{"--i2p=no", "--help"}},
-			{args: []string{"--i2p=false"}, want: []string{"--i2p=false"}},
-			{args: []string{"--port", "8080", "--i2p"}, want: []string{"--port", "8080", "--i2p=true"}},
-		} {
-			if got := normalizeOptionalBoolFlag(test.args, "--i2p"); strings.Join(got, " ") != strings.Join(test.want, " ") {
-				t.Errorf("normalizeOptionalBoolFlag(%v) = %v, want %v", test.args, got, test.want)
-			}
-		}
-	})
-
 	t.Run("rejects invalid options", func(t *testing.T) {
 		if _, err := Load([]string{"--color", "purple"}); err == nil {
 			t.Fatal("Load() accepted an invalid color mode")
 		}
-		if _, err := Load([]string{"--i2p", "maybe"}); err == nil {
-			t.Fatal("Load() accepted an invalid I2P flag value")
+		if _, err := Load([]string{"--i2p"}); err == nil {
+			t.Fatal("Load() accepted the removed I2P flag")
 		}
 		if _, err := Load([]string{"--unknown"}); err == nil {
 			t.Fatal("Load() accepted an unknown flag")

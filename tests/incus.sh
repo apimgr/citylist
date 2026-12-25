@@ -94,7 +94,8 @@ wait_for() { local n="$1" i; shift; for i in $(seq 1 "$n"); do "$@" >/dev/null 2
 
 # A native service listens on the port the server saved in server.yml (a random 64xxx port; 80 is only the container default), so read it there
 CONFIG_FILE="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.yml"
-port() { sed -n -e 's/^  port: *"\{0,1\}\([0-9]\{1,5\}\).*/\1/p' -e 's/^    port: *"\{0,1\}\([0-9]\{1,5\}\).*/\1/p' "$CONFIG_FILE" 2>/dev/null | head -1; }
+port() { awk '/^server:[[:space:]]*$/ { in_server = 1; next } /^[^[:space:]#]/ { in_server = 0 } in_server && /^ +port:/ { value = $0; sub(/^ +port:[[:space:]]*[" ]*/, "", value); sub(/[" ].*$/, "", value); if (value ~ /^[0-9]+$/) print value; exit }' "$CONFIG_FILE" 2>/dev/null; }
+server_port_ready() { local value; value="$(port)"; [[ "$value" =~ ^64[0-9]{3}$ ]]; }
 api() { echo "http://localhost:$(port)/api/v1/server/healthz"; }
 healthz() { curl -q -LSsf --max-time 10 "$(api)"; }
 healthz_up() { healthz | jq -e '.status' >/dev/null; }
@@ -149,6 +150,7 @@ if [ "$INIT_MODE" = "openrc" ]; then
 fi
 check "service enabled at boot" svc_enabled
 check "service active after install" wait_for 30 svc_active
+check "server listener port is persisted in the expected range" wait_for 60 server_port_ready
 check "health endpoint answers after install" wait_for 60 healthz_up
 check "service account exists" getent passwd "$INTERNAL_NAME"
 SERVICE_PID=$(svc_pid)
@@ -218,14 +220,14 @@ for path in / /search /coordinates /api/v1/ /api/v1/cities?limit=1 \
 done
 for route in /api/graphql /api/v1/server/graphql; do
     if curl -q -LSsf --max-time 15 -X POST -H 'Content-Type: application/json' \
-        -d '{"query":"{ cities(limit: 1) { id name } }"}' \
+        -d '{"query":"{ cities(limit: 1) { cities { id name } } }"}' \
         "http://localhost:$(port)$route" >/dev/null 2>&1; then
         pass "POST $route executes a read-only GraphQL query"
     else
         fail "POST $route executes a read-only GraphQL query"
     fi
     if curl -q -LSsf --max-time 15 \
-        "http://localhost:$(port)$route?query=%7B%20cities%28limit%3A1%29%20%7Bid%20name%7D%20%7D" \
+        "http://localhost:$(port)$route?query=%7B%20cities%28limit%3A1%29%20%7B%20cities%20%7B%20id%20name%20%7D%20%7D%20%7D" \
         >/dev/null 2>&1; then
         pass "GET $route executes a read-only GraphQL query"
     else
@@ -383,8 +385,8 @@ case "$PGP_STATUS" in
     *) fail "Optional OpenPGP route returned $PGP_STATUS" ;;
 esac
 if [ -f "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" ]; then
-    API_TOKEN=$(sed -n 's/^[[:space:]]*token:[[:space:]]*\([^# ]*\).*/\1/p' \
-      "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" | head -1)
+    API_TOKEN=$(awk '/^    token:/ {print; exit}' "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" \
+      | sed 's/^    token:[[:space:]]*//')
 fi
 if [ -n "${API_TOKEN:-}" ]; then
     if curl -q -LSsf -H "Authorization: Bearer $API_TOKEN" \

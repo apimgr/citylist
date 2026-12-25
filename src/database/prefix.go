@@ -18,7 +18,8 @@ var databaseObjects = map[string]struct{}{
 
 // DatabaseObjectName maps a schema table or index to its driver-specific name.
 func DatabaseObjectName(name, driver string) string {
-	if strings.EqualFold(driver, "libsql") || strings.EqualFold(driver, "turso") {
+	driver = strings.ToLower(strings.TrimSpace(driver))
+	if driver != "" && driver != "sqlite" && driver != "sqlite2" && driver != "sqlite3" {
 		return "srv_" + strings.TrimPrefix(name, "srv_")
 	}
 	return name

@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/apimgr/citylist/security/advisories/new
     about: Report vulnerabilities privately. Do not use public issues.
   - name: Documentation
-    url: https://apimgr-citylist.readthedocs.io/en/latest/
+    url: https://github.com/apimgr/citylist/tree/main/docs
     about: Read the current Citylist documentation.

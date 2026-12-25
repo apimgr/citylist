@@ -1,0 +1,285 @@
+
+"Read-only queries for city and ZIP-code reference data."
+type Query {
+  "A public, read-only API query."
+  apiAutodiscover: AutoDiscover!
+  "A public, read-only API query."
+  health: Health!
+  "A public, read-only API query."
+  api: APIInfo!
+  "A public, read-only API query."
+  homepage: Homepage!
+  "List or search cities, optionally filtered by country."
+  cities(page: Int, limit: Int): CityPage!
+  "A public, read-only API query."
+  searchCities(q: String!, country: String, limit: Int): [City!]!
+  "A public, read-only API query."
+  city(id: Int!): City
+  "A public, read-only API query."
+  citiesByCountry(code: String!, limit: Int): [City!]!
+  "Find the nearest city to geographic coordinates."
+  nearestCity(latitude: Float!, longitude: Float!): NearestCity!
+  "A public, read-only API query."
+  nearbyCities(lat: Float!, lon: Float!, radius: Float, limit: Int): [NearbyCity!]!
+  "Look up a United States ZIP code."
+  zipcode(zip: String!): Zipcode
+  "A public, read-only API query."
+  searchZipcodes(q: String!, state: String, limit: Int): [Zipcode!]!
+  "A public, read-only API query."
+  zipcodesByState(state: String!, page: Int, limit: Int): [Zipcode!]!
+  "A public, read-only API query."
+  nearbyZipcodes(lat: Float!, lon: Float!, radiusKm: Float!, limit: Int): [NearbyZipcode!]!
+  "A public, read-only API query."
+  stats: Stats!
+  "A public, read-only API query."
+  count: Count!
+  "A public, read-only API query."
+  random: City
+  "A public, read-only API query."
+  serverAbout: PageDocument!
+  "A public, read-only API query."
+  serverHelp: HelpDocument!
+  "A public, read-only API query."
+  serverHelpMcp: PageDocument!
+  "A public, read-only API query."
+  serverDpo: DPO!
+  "A public, read-only API query."
+  serverSecurityPolicy: SecurityPolicy!
+  "A public, read-only API query."
+  serverSecurityThanks: SecurityThanks!
+  "A public, read-only API query."
+  serverTerms: PageDocument!
+}
+
+"A city record from the embedded global dataset."
+type City {
+  "GeoNames identifier for the city."
+  id: Int64!
+  "City name."
+  name: String!
+  "Country name."
+  country: String!
+  "Geographic coordinates for the city."
+  coord: Coordinates!
+}
+"A United States ZIP-code record from the embedded dataset."
+type Zipcode {
+  "Five-digit United States ZIP code."
+  zip: String!
+  "City associated with the ZIP code."
+  city: String!
+  "Two-letter United States state abbreviation."
+  state: String!
+  "Latitude in decimal degrees."
+  lat: Float!
+  "Longitude in decimal degrees."
+  lon: Float!
+}
+"Geographic latitude and longitude in decimal degrees."
+type Coordinates {
+  "Latitude in decimal degrees."
+  lat: Float!
+  "Longitude in decimal degrees."
+  lon: Float!
+}
+"A structured response type in the Citylist public API."
+type CityPage { "A value in the API response."
+  cities: [City!]!, "A value in the API response."
+  pagination: Pagination! }
+"A structured response type in the Citylist public API."
+type Pagination { "A value in the API response."
+  page: Int!, "A value in the API response."
+  limit: Int!, "A value in the API response."
+  total: Int64!, "A value in the API response."
+  totalPages: Int!, "A value in the API response."
+  hasNext: Boolean!, "A value in the API response."
+  hasPrev: Boolean! }
+"A structured response type in the Citylist public API."
+type NearestCity { "A value in the API response."
+  city: City!, "A value in the API response."
+  distance: Float!, "A value in the API response."
+  coordinates: QueryCoordinates! }
+"A structured response type in the Citylist public API."
+type QueryCoordinates { "A value in the API response."
+  latitude: Float!, "A value in the API response."
+  longitude: Float! }
+"A structured response type in the Citylist public API."
+type NearbyCity { "A value in the API response."
+  id: Int64!, "A value in the API response."
+  name: String!, "A value in the API response."
+  country: String!, "A value in the API response."
+  coord: Coordinates!, "A value in the API response."
+  distance: Float! }
+"A structured response type in the Citylist public API."
+type NearbyZipcode { "A value in the API response."
+  zip: String!, "A value in the API response."
+  city: String!, "A value in the API response."
+  state: String!, "A value in the API response."
+  lat: Float!, "A value in the API response."
+  lon: Float!, "A value in the API response."
+  distanceKm: Float! }
+"A structured response type in the Citylist public API."
+type Stats { "A value in the API response."
+  totalCities: Int64!, "A value in the API response."
+  totalCountries: Int64!, "A value in the API response."
+  version: String!, "A value in the API response."
+  dataSource: String! }
+"A structured response type in the Citylist public API."
+type Count { "A value in the API response."
+  count: Int64! }
+"A structured response type in the Citylist public API."
+type APIInfo { "A value in the API response."
+  name: String!, "A value in the API response."
+  version: String!, "A value in the API response."
+  description: String!, "A value in the API response."
+  endpoints: [String!]! }
+"A structured response type in the Citylist public API."
+type AutoDiscover { "A value in the API response."
+  server: AutoDiscoverServer!, "A value in the API response."
+  cliVersions: [CLIVersionEntry!]!, "A value in the API response."
+  cliMinVersion: String }
+"A structured response type in the Citylist public API."
+type AutoDiscoverServer { "A value in the API response."
+  name: String!, "A value in the API response."
+  version: String!, "A value in the API response."
+  build: Build!, "A value in the API response."
+  apiVersion: String!, "A value in the API response."
+  domain: String }
+"A structured response type in the Citylist public API."
+type Build { "A value in the API response."
+  commit: String!, "A value in the API response."
+  date: String! }
+"A structured response type in the Citylist public API."
+type CLIVersionEntry { "A value in the API response."
+  key: String!, "A value in the API response."
+  value: CLIBinaryVersion! }
+"A structured response type in the Citylist public API."
+type CLIBinaryVersion { "A value in the API response."
+  version: String!, "A value in the API response."
+  sha256: String! }
+"A structured response type in the Citylist public API."
+type Health {
+  "A value in the API response."
+  project: HealthProject!, "A value in the API response."
+  status: String!, "A value in the API response."
+  pendingRestart: Boolean, "A value in the API response."
+  restartReason: [String!], "A value in the API response."
+  degradedReasons: [String!],
+  "A value in the API response."
+  version: String!, "A value in the API response."
+  goVersion: String!, "A value in the API response."
+  build: Build!, "A value in the API response."
+  uptime: String!, "A value in the API response."
+  mode: String!, "A value in the API response."
+  timestamp: String!,
+  "A value in the API response."
+  features: HealthFeatures!, "A value in the API response."
+  checks: [HealthCheckEntry!]!, "A value in the API response."
+  stats: [HealthStatEntry!]!
+}
+"A structured response type in the Citylist public API."
+type HealthProject { "A value in the API response."
+  name: String!, "A value in the API response."
+  tagline: String!, "A value in the API response."
+  description: String! }
+"A structured response type in the Citylist public API."
+type HealthFeatures { "A value in the API response."
+  tor: OverlayFeature!, "A value in the API response."
+  i2p: OverlayFeature!, "A value in the API response."
+  geoip: String!, "A value in the API response."
+  database: HealthDatabaseFeature }
+"A structured response type in the Citylist public API."
+type HealthDatabaseFeature { "A value in the API response."
+  fallback: Boolean! }
+"A structured response type in the Citylist public API."
+type OverlayFeature { "A value in the API response."
+  enabled: Boolean!, "A value in the API response."
+  running: Boolean!, "A value in the API response."
+  state: String!, "A value in the API response."
+  status: String!, "A value in the API response."
+  hostname: String!, "A value in the API response."
+  provider: String }
+"A structured response type in the Citylist public API."
+type HealthCheckEntry { "A value in the API response."
+  name: String!, "A value in the API response."
+  status: String!, "A value in the API response."
+  message: String! }
+"A structured response type in the Citylist public API."
+type HealthStatEntry { "A value in the API response."
+  name: String!, "A value in the API response."
+  value: Int64! }
+"A structured response type in the Citylist public API."
+type Homepage { "A value in the API response."
+  title: String!, "A value in the API response."
+  description: String!, "A value in the API response."
+  badge: HomepageBadge, "A value in the API response."
+  leadComponent: String, "A value in the API response."
+  actions: [HomepageAction!]!, "A value in the API response."
+  stats: [HomepageStat!]!, "A value in the API response."
+  sections: [HomepageSection!]! }
+"A structured response type in the Citylist public API."
+type HomepageBadge { "A value in the API response."
+  label: String!, "A value in the API response."
+  status: String! }
+"A structured response type in the Citylist public API."
+type HomepageAction { "A value in the API response."
+  id: String!, "A value in the API response."
+  label: String!, "A value in the API response."
+  url: String!, "A value in the API response."
+  primary: Boolean! }
+"A structured response type in the Citylist public API."
+type HomepageStat { "A value in the API response."
+  id: String!, "A value in the API response."
+  label: String!, "A value in the API response."
+  value: String! }
+"A structured response type in the Citylist public API."
+type HomepageSection { "A value in the API response."
+  id: String!, "A value in the API response."
+  title: String!, "A value in the API response."
+  description: String!, "A value in the API response."
+  items: [HomepageItem!], "A value in the API response."
+  commands: [HomepageCommand!] }
+"A structured response type in the Citylist public API."
+type HomepageItem { "A value in the API response."
+  id: String!, "A value in the API response."
+  label: String!, "A value in the API response."
+  url: String, "A value in the API response."
+  description: String! }
+"A structured response type in the Citylist public API."
+type HomepageCommand { "A value in the API response."
+  id: String!, "A value in the API response."
+  lang: String!, "A value in the API response."
+  command: String! }
+"A structured response type in the Citylist public API."
+type PageDocument { "A value in the API response."
+  title: String!, "A value in the API response."
+  content: String!, "A value in the API response."
+  format: String! }
+"A structured response type in the Citylist public API."
+type HelpDocument { "A value in the API response."
+  title: String!, "A value in the API response."
+  content: String!, "A value in the API response."
+  format: String!, "A value in the API response."
+  pages: [HelpPage!]! }
+"A structured response type in the Citylist public API."
+type HelpPage { "A value in the API response."
+  title: String!, "A value in the API response."
+  path: String! }
+"A structured response type in the Citylist public API."
+type DPO { "A value in the API response."
+  name: String!, "A value in the API response."
+  email: String!, "A value in the API response."
+  privacyUrl: String! }
+"A structured response type in the Citylist public API."
+type SecurityPolicy { "A value in the API response."
+  policy: String! }
+"A structured response type in the Citylist public API."
+type SecurityThanks { "A value in the API response."
+  entries: [SecurityThanksEntry!]! }
+"A structured response type in the Citylist public API."
+type SecurityThanksEntry { "A value in the API response."
+  credit: String!, "A value in the API response."
+  date: String!, "A value in the API response."
+  severity: String! }
+"A structured response type in the Citylist public API."
+scalar Int64

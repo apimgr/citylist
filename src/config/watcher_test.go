@@ -34,12 +34,13 @@ func TestConfigurationFilesSignatureTracksConfigDropinsAndAssets(t *testing.T) {
 	directory := t.TempDir()
 	configPath := filepath.Join(directory, "server.yml")
 	writeWatcherFile(t, configPath, "server:\n  mode: production\n")
-	first, err := configurationFilesSignature(configPath)
+	dataDir := filepath.Join(directory, "data")
+	first, err := configurationFilesSignature(configPath, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeWatcherFile(t, configPath, "server:\n  mode: development\n")
-	second, err := configurationFilesSignature(configPath)
+	second, err := configurationFilesSignature(configPath, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,15 +48,15 @@ func TestConfigurationFilesSignatureTracksConfigDropinsAndAssets(t *testing.T) {
 		t.Fatal("server.yml change did not change the signature")
 	}
 	writeWatcherFile(t, filepath.Join(directory, "server.d", "branding.yml"), "server:\n  branding:\n    title: Citylist\n")
-	third, err := configurationFilesSignature(configPath)
+	third, err := configurationFilesSignature(configPath, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second == third {
 		t.Fatal("new drop-in did not change the signature")
 	}
-	writeWatcherFile(t, filepath.Join(directory, "assets", "logo.png"), "image data")
-	fourth, err := configurationFilesSignature(configPath)
+	writeWatcherFile(t, filepath.Join(dataDir, "assets", "logo.png"), "image data")
+	fourth, err := configurationFilesSignature(configPath, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +66,39 @@ func TestConfigurationFilesSignatureTracksConfigDropinsAndAssets(t *testing.T) {
 	if err := os.Remove(filepath.Join(directory, "server.d", "branding.yml")); err != nil {
 		t.Fatal(err)
 	}
-	fifth, err := configurationFilesSignature(configPath)
+	fifth, err := configurationFilesSignature(configPath, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fourth == fifth {
 		t.Fatal("drop-in removal did not change the signature")
+	}
+}
+
+func TestConfigurationFilesSignatureTracksAssetSymlinkTarget(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	writeWatcherFile(t, configPath, "server:\n  mode: production\n")
+	dataDir := filepath.Join(directory, "data")
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	assetTarget := filepath.Join(directory, "external-assets")
+	writeWatcherFile(t, filepath.Join(assetTarget, "logo.svg"), "first")
+	if err := os.Symlink(assetTarget, filepath.Join(dataDir, "assets")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	first, err := configurationFilesSignature(configPath, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWatcherFile(t, filepath.Join(assetTarget, "logo.svg"), "second")
+	second, err := configurationFilesSignature(configPath, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("asset symlink target change did not change the configuration signature")
 	}
 }
 
@@ -116,7 +144,7 @@ func TestConfigWatcherAppliesValidChangeAndDetectsRestartSettings(t *testing.T) 
 func TestConfigWatcherDetectsSSLSettingsWithoutApplyingThem(t *testing.T) {
 	directory := t.TempDir()
 	configPath := filepath.Join(directory, "server.yml")
-	writeWatcherFile(t, configPath, "server:\n  mode: production\n  ssl:\n    enabled: false\n")
+	writeWatcherFile(t, configPath, "server:\n  mode: production\nssl:\n  enabled: false\n")
 	var restart []string
 	initial := loadWatcherInitial(t, configPath)
 	watcher, err := NewConfigWatcher(configPath, initial, func(_, _ *Config, requiresRestart []string) error {
@@ -127,7 +155,7 @@ func TestConfigWatcherDetectsSSLSettingsWithoutApplyingThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	watcher.debounce = 0
-	writeWatcherFile(t, configPath, "server:\n  mode: production\n  ssl:\n    enabled: true\n")
+	writeWatcherFile(t, configPath, "server:\n  mode: production\nssl:\n  enabled: true\n")
 	if err := watcher.checkForChanges(context.Background()); err != nil {
 		t.Fatalf("checkForChanges() error: %v", err)
 	}

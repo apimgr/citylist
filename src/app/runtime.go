@@ -88,8 +88,7 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 	debug := options.DebugEnabled
 	serviceCmd, maintenanceCmd := options.ServiceCommand, options.MaintenanceCommand
 	modeFlag, updateCmd := options.Mode, options.UpdateCommand
-	i2pFlag := options.I2PFlagValue
-	updateRequested, i2pFlagSet := options.UpdateExplicit, options.I2PExplicit
+	updateRequested := options.UpdateExplicit
 	baseURLFlagSet, debugFlagSet := options.BaseURLExplicit, options.DebugExplicit
 	if isCommandHelp(shellCmd) {
 		printShellHelp()
@@ -462,7 +461,7 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 		logMode = "debug"
 		effectiveLogs.Level = "debug"
 	}
-	if err := configureLogs(logsDir, logMode, effectiveLogs); err != nil {
+	if err := configureLogs(logsDir, logMode, effectiveLogs, configDir); err != nil {
 		return fmt.Errorf("%v", serverOutputFormat("error_configure_logging", "Failed to configure logging: {error}", map[string]string{"error": err.Error()}))
 	}
 	if dnsKeyImport != nil && len(dnsKeyImport.ChangedKeys) > 0 {
@@ -483,10 +482,7 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 	if err := server.ConfigureAccessLog(logsDir, cfg.Server.Logs); err != nil {
 		return fmt.Errorf("%v", serverOutputFormat("error_configure_access_logging", "Failed to configure access logging: {error}", map[string]string{"error": err.Error()}))
 	}
-	i2pEnabled, err := config.ResolveI2PEnabled(cfg, i2pFlag, i2pFlagSet, isApplicationContainer())
-	if err != nil {
-		return fmt.Errorf("%v", serverOutputFormat("error_i2p_setting", "Invalid I2P setting: {error}", map[string]string{"error": err.Error()}))
-	}
+	i2pEnabled := config.ResolveI2PEnabled(cfg, isApplicationContainer())
 	cfg.Server.I2P.Enabled = &i2pEnabled
 	if configMissing || defaultPortSelected {
 		cfg.Server.Port = serverPort
@@ -847,6 +843,9 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 	srv.SetScheduler(appScheduler)
 	appSchedulerMu.Unlock()
 	health.Register("database", true, func() (string, error) {
+		if store.UsingOfflineCache() {
+			return "degraded", nil
+		}
 		if databaseUnavailable.Load() {
 			return "error", errors.New("database startup recovery is still in progress")
 		}
@@ -860,9 +859,6 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 		return "ok", nil
 	})
 	health.Register("cache", false, func() (string, error) {
-		if store.UsingOfflineCache() {
-			return "degraded", nil
-		}
 		return "ok", nil
 	})
 	health.Register("disk", true, func() (string, error) {
@@ -941,7 +937,7 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 			modeName = "debug"
 			effectiveLogs.Level = "debug"
 		}
-		if err := configureLogs(logsDir, modeName, effectiveLogs); err != nil {
+		if err := configureLogs(logsDir, modeName, effectiveLogs, configDir); err != nil {
 			return fmt.Errorf("configure reloaded logs: %w", err)
 		}
 		if err := server.ConfigureAccessLog(logsDir, next.Server.Logs); err != nil {
@@ -964,7 +960,7 @@ func runServer(ctx context.Context, options config.ServerConfig) error {
 			}
 		}()
 		return nil
-	})
+	}, dataDir)
 	if err != nil {
 		log.Print(serverOutputFormat("error_config_watcher", "Unable to start configuration watcher: {error}", map[string]string{"error": err.Error()}))
 	} else {
@@ -1054,7 +1050,7 @@ func resolveDatabaseCachePath(configuredPath, dataDir string) (string, error) {
 	configuredPath = strings.TrimSpace(strings.ReplaceAll(configuredPath, "${DATA_DIR}", dataDir))
 	configuredPath = strings.ReplaceAll(configuredPath, "$DATA_DIR", dataDir)
 	if configuredPath == "" {
-		return "", errors.New("server.database.cache.path is required when cache is enabled")
+		configuredPath = filepath.Join(dataDir, "db", "cache.db")
 	}
 	if !filepath.IsAbs(configuredPath) {
 		configuredPath = filepath.Join(dataDir, configuredPath)
@@ -1078,34 +1074,55 @@ func openConfiguredDatabase(cfg *config.Config, dataDir string) (*database.Store
 			return nil, err
 		}
 		return database.OpenSQLite(path, pool)
+	case "postgres", "mysql", "mssql":
+		dsn, err := database.BuildSQLDSN(dbConfig.Driver, dbConfig.URL)
+		if err != nil {
+			return nil, err
+		}
+		store, err := database.OpenSQL(dbConfig.Driver, dsn, pool)
+		if err != nil {
+			return nil, err
+		}
+		if err := configureRemoteDatabaseCache(store, dbConfig, dataDir); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		return store, nil
 	case "libsql":
 		store, err := database.OpenLibSQL(dbConfig.URL, dbConfig.Token, pool)
 		if err != nil {
 			return nil, err
 		}
-		if dbConfig.Cache.Enabled {
-			cachePath, err := resolveDatabaseCachePath(dbConfig.Cache.Path, dataDir)
-			if err != nil {
-				_ = store.Close()
-				return nil, err
-			}
-			syncEvery := 30 * time.Second
-			if value := strings.TrimSpace(dbConfig.Cache.SyncInterval); value != "" {
-				syncEvery, _ = time.ParseDuration(value)
-			}
-			maxAge := time.Hour
-			if value := strings.TrimSpace(dbConfig.Cache.MaxAge); value != "" {
-				maxAge, _ = time.ParseDuration(value)
-			}
-			if err := store.ConfigureLocalCache(cachePath, syncEvery, maxAge, dbConfig.Cache.OfflineMode); err != nil {
-				_ = store.Close()
-				return nil, err
-			}
+		if err := configureRemoteDatabaseCache(store, dbConfig, dataDir); err != nil {
+			_ = store.Close()
+			return nil, err
 		}
 		return store, nil
 	default:
 		return nil, fmt.Errorf("unsupported database driver %q", dbConfig.Driver)
 	}
+}
+
+func configureRemoteDatabaseCache(store *database.Store, dbConfig config.DatabaseConfig, dataDir string) error {
+	cachePath, err := resolveDatabaseCachePath(dbConfig.Cache.Path, dataDir)
+	if err != nil {
+		return err
+	}
+	syncEvery := 30 * time.Second
+	if value := strings.TrimSpace(dbConfig.Cache.SyncInterval); value != "" {
+		syncEvery, err = time.ParseDuration(value)
+		if err != nil || syncEvery <= 0 {
+			return errors.New("server.database.cache.sync_interval must be a positive duration")
+		}
+	}
+	maxAge := time.Hour
+	if value := strings.TrimSpace(dbConfig.Cache.MaxAge); value != "" {
+		maxAge, err = time.ParseDuration(value)
+		if err != nil || maxAge <= 0 {
+			return errors.New("server.database.cache.max_age must be a positive duration")
+		}
+	}
+	return store.ConfigureLocalCache(cachePath, syncEvery, maxAge, true)
 }
 
 func setServerOutputLanguage(flagLang string, cfg *config.Config, localeLanguage ...string) {
@@ -1171,7 +1188,6 @@ Server Configuration:
       --pid FILE                         PID file path
       --address ADDR                     Listen address (default: [::])
       --port PORT                        Listen port (default: random 64000-64999, 80 in container)
-      --i2p[=BOOL]                       Enable or disable the optional I2P eepsite
       --baseurl PATH                     URL path prefix (default: /)
       --daemon                           Run as daemon
       --debug                            Enable debug logging

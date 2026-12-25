@@ -3,6 +3,7 @@
 [![CI](https://github.com/apimgr/citylist/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/citylist/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/apimgr/citylist)](https://github.com/apimgr/citylist/releases)
 [![License](https://img.shields.io/github/license/apimgr/citylist)](LICENSE.md)
+[![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/apimgr/citylist/tree/main/docs)
 
 ## About
 

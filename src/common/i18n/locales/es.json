@@ -165,14 +165,16 @@
           "Query": "Consultas de solo lectura sobre datos de ciudades y códigos ZIP.",
           "City": "Registro de una ciudad del conjunto mundial integrado.",
           "Zipcode": "Registro de un código ZIP de Estados Unidos del conjunto integrado.",
-          "Coordinates": "Latitud y longitud geográficas en grados decimales."
+          "Coordinates": "Latitud y longitud geográficas en grados decimales.",
+          "generated": "Tipo de respuesta estructurada de la API pública de Citylist."
         },
         "queries": {
           "cities": "Listar o buscar ciudades, con filtro opcional por país.",
           "cityByID": "Buscar una ciudad por su identificador GeoNames.",
           "nearestCity": "Encontrar la ciudad más cercana a unas coordenadas.",
           "zipcode": "Consultar un código ZIP de Estados Unidos.",
-          "zipcodes": "Buscar códigos ZIP de Estados Unidos por ciudad y estado opcional."
+          "zipcodes": "Buscar códigos ZIP de Estados Unidos por ciudad y estado opcional.",
+          "generated": "Consulta pública de la API de solo lectura."
         },
         "arguments": {
           "search": "Texto para buscar ciudades o códigos ZIP.",
@@ -195,7 +197,8 @@
           "zipcode_lat": "Latitud en grados decimales.",
           "zipcode_lon": "Longitud en grados decimales.",
           "coordinates_lat": "Latitud en grados decimales.",
-          "coordinates_lon": "Longitud en grados decimales."
+          "coordinates_lon": "Longitud en grados decimales.",
+          "generated": "Valor de la respuesta de la API."
         }
       }
     },
@@ -1170,7 +1173,6 @@
       "error_load_config": "No se pudo cargar la configuración: {error}",
       "error_configure_logging": "No se pudo configurar el registro: {error}",
       "error_configure_access_logging": "No se pudo configurar el registro de acceso: {error}",
-      "error_i2p_setting": "Configuración I2P no válida: {error}",
       "error_save_listener_config": "No se pudo guardar la configuración del detector de primera ejecución: {error}",
       "startup_initial_token": "Token de operador inicial (guarde este valor): {token}",
       "error_print_initial_token": "No se puede imprimir el token de operador inicial",
@@ -1201,7 +1203,6 @@
       "startup_listening": "Iniciando el servidor citylist en {address}",
       "error_server": "Error del servidor: {error}",
       "error_close_database": "No se pudo cerrar la base de datos: {error}",
-      "help": "{binary} {version}: servicio de búsqueda de códigos postales de ciudades y EE. UU. en todo el mundo\n\nUso:\n  {binary} [flags]\n\nInformación:\n  -h, --help Mostrar ayuda\n  -v, --version Mostrar versión\n      --status Mostrar el estado y la salud del servidor\n\nIntegración de Shell:\n      Finalizaciones de --shell [SHELL] Finalizaciones de shell de impresión\n      --shell init [SHELL] Comando de inicio de shell de impresión\n      --shell --help Mostrar ayuda del shell\n\nConfiguración del servidor:\n      --mode {production|development|debug} Modo de aplicación\n      Directorio de configuración --config DIR\n      Directorio de datos --data DIR\n      Directorio de caché --cache DIR\n      Directorio de registro --log DIR\n      Directorio de respaldo --backup DIR\n      ARCHIVO --pid Ruta del archivo PID\n      --address ADDR Dirección de escucha (predeterminada: [::])\n      PUERTO --port Puerto de escucha (predeterminado: aleatorio 64000-64999, 80 en el contenedor)\n      --i2p[=BOOL] Habilita o deshabilita el sitio web opcional I2P\n      --baseurl PATH Prefijo de ruta URL (predeterminado: /)\n      --daemon Ejecutar como demonio\n      --debug Habilitar el registro de depuración\n      --color {auto|yes|no} Salida en color (predeterminado: auto)\n      CÓDIGO --lang Idioma de salida (predeterminado: auto)\n\nGestión de Servicios:\n      Gestión de servicios CMD --service (ejecute --service --help para obtener más detalles)\n      Operaciones de mantenimiento de CMD --maintenance (ejecute --maintenance --help para obtener más detalles)\n      --update [CMD] Verifique o instale actualizaciones (ejecute --update --help para obtener más detalles)\n\nEjecute '{binary} <flag> --help' (por ejemplo, '{binary} --service --help') para obtener detalles del comando.",
       "maintenance_help": "Comandos de mantenimiento:\n  Copia de seguridad --maintenance [file]\n  --maintenance restaurar <file>\n  Actualización de --maintenance [check|yes|branch {stable|beta|devel}]\n  Modo --maintenance\n  Configuración de --maintenance\n  --maintenance pgp {generate|rotate|publish|export|import|delete}\n  token --maintenance {list|revoke <prefix> [--yes]}\n  --maintenance rotación secreta <name>\n  Datos de --maintenance {export|delete} --owner <prefix>\n  Informe de cumplimiento --maintenance\n\nLa exportación, importación, rotación de secretos y revocación de tokens de claves PGP requieren autorización del operador y confirmación escrita.\nLa revocación de token y la eliminación de datos aceptan --yes para omitir la confirmación escrita en los scripts.",
       "service_help": "Comandos de gestión de servicios:\n\nstart - Iniciar el servicio\ndetener - Detener el servicio\nreiniciar: reinicia el servicio\nrecargar - Recargar la configuración sin reiniciar\n\n--install: instalar, habilitar e iniciar el servicio\n--disable: detener y desactivar el servicio (conserva los datos)\n--uninstall: detener, deshabilitar y eliminar todo (mantiene binario)\n\nEstado actual:",
       "service_status_unavailable": "Estado no disponible: {error}",

@@ -20,15 +20,20 @@ func TestDatabaseErrorMonitorThresholdRepeatRecoveryAndCredentialRedaction(t *te
 	monitor := &databaseErrorMonitor{}
 	now := time.Date(2026, time.November, 24, 12, 0, 0, 0, time.UTC)
 	var notifications []map[string]string
+	var recovered []map[string]string
 	notify := func(_ context.Context, event string, details map[string]string) error {
-		if event != "database_error" {
-			t.Fatalf("event = %q, want database_error", event)
-		}
 		copy := map[string]string{}
 		for key, value := range details {
 			copy[key] = value
 		}
-		notifications = append(notifications, copy)
+		switch event {
+		case "database_error":
+			notifications = append(notifications, copy)
+		case "database_recovered":
+			recovered = append(recovered, copy)
+		default:
+			t.Fatalf("unexpected database notification event %q", event)
+		}
 		return nil
 	}
 	probeError := errors.New("connect libsql://user:password@example.test failed token=token-secret")
@@ -51,6 +56,9 @@ func TestDatabaseErrorMonitorThresholdRepeatRecoveryAndCredentialRedaction(t *te
 		t.Fatalf("repeat notification count = %d, want 2", len(notifications))
 	}
 	monitor.observe(context.Background(), nil, cfg, notify, now.Add(26*time.Hour))
+	if len(recovered) != 1 || recovered[0]["conflicts"] != "0" {
+		t.Fatalf("recovery notification details = %#v", recovered)
+	}
 	for index := 0; index < 3; index++ {
 		monitor.observe(context.Background(), probeError, cfg, notify, now.Add(time.Duration(27+index)*time.Hour))
 	}

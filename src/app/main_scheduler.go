@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"runtime"
 	"strings"
 	"sync"
@@ -28,7 +29,6 @@ import (
 	"github.com/apimgr/citylist/src/server"
 	sslmanager "github.com/apimgr/citylist/src/ssl"
 	"github.com/apimgr/citylist/src/updater"
-	"github.com/oschwald/maxminddb-golang"
 )
 
 var scheduledUpdateRestart = make(chan struct{}, 1)
@@ -40,9 +40,29 @@ type databaseErrorMonitor struct {
 	failures     int
 	since        time.Time
 	lastNotified time.Time
+	lastDegradedLog time.Time
 }
 
 func (m *databaseErrorMonitor) observe(ctx context.Context, err error, cfg *config.Config, notify operatorEventNotifier, now time.Time) {
+	m.observeState(ctx, err, cfg, notify, now, false, 0)
+}
+
+func (m *databaseErrorMonitor) observeFallback(ctx context.Context, cfg *config.Config, notify operatorEventNotifier, now time.Time, conflicts int64, cause error) {
+	m.mu.Lock()
+	logNow := m.lastDegradedLog.IsZero() || now.Sub(m.lastDegradedLog) >= 15*time.Minute
+	if logNow {
+		m.lastDegradedLog = now
+	}
+	m.mu.Unlock()
+	if logNow {
+		message := "Database degraded: the remote database is unreachable (" + sanitizeDatabaseError(cause, cfg) + "); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns."
+		fmt.Fprintln(os.Stderr, message)
+		slog.Error("db.degraded", "message", message)
+	}
+	m.observeState(ctx, errors.New("remote database unavailable; local SQLite mirror active"), cfg, notify, now, true, conflicts)
+}
+
+func (m *databaseErrorMonitor) observeState(ctx context.Context, err error, cfg *config.Config, notify operatorEventNotifier, now time.Time, immediate bool, conflicts int64) {
 	settings := cfg.Server.Notifications.DatabaseError
 	m.mu.Lock()
 	if err == nil {
@@ -51,6 +71,13 @@ func (m *databaseErrorMonitor) observe(ctx context.Context, err error, cfg *conf
 		m.mu.Unlock()
 		if recovered {
 			slog.Info("database.connection_recovered")
+			if settings.Enabled && notify != nil {
+				notifyContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if notifyErr := notify(notifyContext, "database_recovered", map[string]string{"conflicts": strconv.FormatInt(conflicts, 10)}); notifyErr != nil {
+					slog.Warn("database.recovery_notification_failed", "error", notifyErr)
+				}
+			}
 		}
 		return
 	}
@@ -65,7 +92,7 @@ func (m *databaseErrorMonitor) observe(ctx context.Context, err error, cfg *conf
 	if duration, parseErr := time.ParseDuration(settings.Repeat); parseErr == nil && duration > 0 {
 		repeat = duration
 	}
-	shouldNotify := settings.Enabled && m.failures >= threshold && (m.lastNotified.IsZero() || now.Sub(m.lastNotified) >= repeat)
+	shouldNotify := settings.Enabled && (immediate || m.failures >= threshold) && (m.lastNotified.IsZero() || now.Sub(m.lastNotified) >= repeat)
 	since := m.since.UTC().Format(time.RFC3339)
 	if shouldNotify {
 		m.lastNotified = now
@@ -128,8 +155,20 @@ func newApplicationSchedulerWithMode(cfg *config.Config, configDir, dataDir, log
 				return nil, fmt.Errorf("load scheduler timezone: %w", err)
 			}
 			monitor := &databaseErrorMonitor{}
+			if store.UsingOfflineCache() {
+				monitor.observeFallback(appContext, cfg, notify, time.Now(), store.LastMirrorRecoveryConflicts(), store.MirrorFailure())
+			}
 			run := func() error {
-				monitor.observe(appContext, probeDatabaseConnections(store), cfg, notify, time.Now())
+				if store.UsingOfflineCache() {
+					monitor.observeFallback(appContext, cfg, notify, time.Now(), store.LastMirrorRecoveryConflicts(), store.MirrorFailure())
+				} else {
+					err := probeDatabaseConnections(store)
+					if store.UsingOfflineCache() {
+						monitor.observeFallback(appContext, cfg, notify, time.Now(), store.LastMirrorRecoveryConflicts(), store.MirrorFailure())
+					} else {
+						monitor.observeState(appContext, err, cfg, notify, time.Now(), false, store.LastMirrorRecoveryConflicts())
+					}
+				}
 				return nil
 			}
 			if err := instance.AddScheduledTask("database_check", "@every "+settings.CheckInterval, true, location, run); err != nil {
@@ -201,8 +240,16 @@ func newApplicationSchedulerWithMode(cfg *config.Config, configDir, dataDir, log
 		"token_cleanup":    func() error { return cleanupTokenData(cfg, store) },
 		"healthcheck_self": func() error { return checkDatabaseHealth(store) },
 		"database_check": func() error {
-			err := probeDatabaseConnections(store)
-			databaseMonitor.observe(appContext, err, cfg, notify, time.Now())
+			if store.UsingOfflineCache() {
+				databaseMonitor.observeFallback(appContext, cfg, notify, time.Now(), store.LastMirrorRecoveryConflicts(), store.MirrorFailure())
+			} else {
+				err := probeDatabaseConnections(store)
+				if store.UsingOfflineCache() {
+					databaseMonitor.observeFallback(appContext, cfg, notify, time.Now(), store.LastMirrorRecoveryConflicts(), store.MirrorFailure())
+				} else {
+					databaseMonitor.observeState(appContext, err, cfg, notify, time.Now(), false, store.LastMirrorRecoveryConflicts())
+				}
+			}
 			return nil
 		},
 		"ssl_renewal": func() error {
@@ -569,8 +616,8 @@ func initializeSecurityData(sched *scheduler.Scheduler, cfg *config.Config, data
 		paths   []string
 	}{
 		{cfg.Server.GeoIP.Enabled, "geoip_update", []string{
-			filepath.Join(securityDir, "geoip", "iptoasn-asn.mmdb"),
-			filepath.Join(securityDir, "geoip", "iptoasn-country.mmdb"),
+			filepath.Join(securityDir, "geoip", "origin-asn.mmdb"),
+			filepath.Join(securityDir, "geoip", "user-country.mmdb"),
 			filepath.Join(securityDir, "geoip", "dbip-city-ipv4.mmdb"),
 			filepath.Join(securityDir, "geoip", "dbip-city-ipv6.mmdb"),
 		}},
@@ -617,20 +664,21 @@ func registerSecurityDataChecks(cfg *config.Config, securityDir string) {
 	if cfg.Server.GeoIP.Enabled {
 		geoDir := filepath.Join(securityDir, "geoip")
 		for _, database := range []struct{ id, file string }{
-			{"asn", "iptoasn-asn.mmdb"},
-			{"country", "iptoasn-country.mmdb"},
+			{"asn", "origin-asn.mmdb"},
+			{"country", "user-country.mmdb"},
 			{"city_ipv4", "dbip-city-ipv4.mmdb"},
 			{"city_ipv6", "dbip-city-ipv6.mmdb"},
 		} {
+			database := database
 			file := filepath.Join(geoDir, database.file)
 			health.Register("geoip_"+database.id, false, func() (string, error) {
-				return datasetFileStatus(file, filepath.Join(geoDir, ".last_updated"), 21*24*time.Hour, func(path string) error {
-					reader, err := maxminddb.Open(path)
-					if err != nil {
-						return errors.New("dataset could not be parsed")
-					}
-					return reader.Close()
+				status, err := datasetFileStatus(file, filepath.Join(geoDir, database.id+".last_updated"), 21*24*time.Hour, func(path string) error {
+					return securitydata.ValidateGeoIPDatabase(path, database.id)
 				})
+				if status == "error" {
+					return "degraded", nil
+				}
+				return status, err
 			})
 		}
 	}

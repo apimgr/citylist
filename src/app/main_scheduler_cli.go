@@ -63,7 +63,7 @@ func runSchedulerCommand(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s", schedulerFormat("scheduler_config_error", "could not load configuration: {error}", map[string]string{"error": err.Error()}))
 	}
-	if err := configureLogs(logsDir, cfg.Server.Mode, cfg.Server.Logs); err != nil {
+	if err := configureLogs(logsDir, cfg.Server.Mode, cfg.Server.Logs, configDir); err != nil {
 		return fmt.Errorf("%s", schedulerFormat("scheduler_logging_error", "could not configure task logging: {error}", map[string]string{"error": err.Error()}))
 	}
 	store, err := openConfiguredDatabase(cfg, dataDir)

@@ -558,6 +558,53 @@ func TestAllowWeightedRateCountsRejectedAttemptsAndWeightsPreviousWindow(t *test
 	}
 }
 
+func TestSQLiteRateCountersFlushAndRestore(t *testing.T) {
+	path := filepath.Join(projectTempDir(t), "weighted-rate-flush.db")
+	store, err := OpenSQLite(path, DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureSchema(context.Background()); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.StartRateCounterFlush(context.Background()); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	start := time.Unix(1_800_000_000, 0).UTC()
+	for index := 0; index < 4; index++ {
+		_, err := store.AllowWeightedRate(context.Background(), "restore-key", start, time.Minute, 3)
+		if err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := store.StopRateCounterFlush(context.Background()); err != nil {
+		_ = store.Close()
+		t.Fatalf("flush counters: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenSQLite(path, DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.EnsureSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.StartRateCounterFlush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := reopened.AllowWeightedRate(context.Background(), "restore-key", start, time.Minute, 3)
+	if err != nil || allowed {
+		t.Fatalf("restored counter request = %t, %v; want blocked", allowed, err)
+	}
+}
+
 func TestWriteExcludedSkipsLocalCacheReconciliation(t *testing.T) {
 	root := projectTempDir(t)
 	store, err := OpenSQLite(filepath.Join(root, "excluded-write.db"), DefaultPoolConfig())

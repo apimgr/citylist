@@ -61,7 +61,7 @@ func isSitemapChildPath(path string) bool {
 func (s *Server) sitemapChildMethodMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isSitemapChildPath(r.URL.Path) && r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
+			w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 			s.renderError(w, r, http.StatusMethodNotAllowed, i18n.Translate(i18n.LangFromRequest(r), "errors.method_not_allowed"))
 			return
 		}

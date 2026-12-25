@@ -18,8 +18,8 @@ import (
 )
 
 func TestBrandingImageRoutesSupportLocalAndDataSources(t *testing.T) {
-	configDir := t.TempDir()
-	assetsDir := filepath.Join(configDir, "assets")
+	dataDir := t.TempDir()
+	assetsDir := filepath.Join(dataDir, "assets")
 	if err := os.MkdirAll(assetsDir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestBrandingImageRoutesSupportLocalAndDataSources(t *testing.T) {
 	cfg.Server.Branding.Favicon = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(dataIcon))
 	cfg.Server.SEO.OGImage = "logo.svg"
 	s := testServerWithConfig(t, cfg)
-	s.SetConfigDir(configDir)
+	s.SetDataDir(dataDir)
 
 	for route, want := range map[string]string{
 		"/branding/logo":     string(localLogo),
@@ -45,6 +45,35 @@ func TestBrandingImageRoutesSupportLocalAndDataSources(t *testing.T) {
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Errorf("GET %s = %d %q", route, response.Code, response.Body.String())
 		}
+	}
+}
+
+func TestBrandingImageReadsThroughAssetDirectoryAndFileSymlinks(t *testing.T) {
+	dataDir := t.TempDir()
+	assetTarget := filepath.Join(t.TempDir(), "assets")
+	if err := os.Mkdir(assetTarget, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logoPath := filepath.Join(assetTarget, "logo.svg")
+	want := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><circle r="1"/></svg>`)
+	if err := os.WriteFile(logoPath, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	assetsPath := filepath.Join(dataDir, "assets")
+	if err := os.Symlink(assetTarget, assetsPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	linkedLogo := filepath.Join(assetTarget, "linked.svg")
+	if err := os.Symlink(logoPath, linkedLogo); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Server.Branding.Logo = "linked.svg"
+	s := testServerWithConfig(t, cfg)
+	s.SetDataDir(dataDir)
+	image, err := s.readLocalBrandingImage("linked.svg")
+	if err != nil || !bytes.Equal(image.data, want) {
+		t.Fatalf("readLocalBrandingImage() = %q, %v; want linked asset", image.data, err)
 	}
 }
 

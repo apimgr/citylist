@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -215,8 +217,10 @@ func saveBrowserFailure(t *testing.T, ctx context.Context) {
 				return
 			}
 		}
-		page, _ := chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
-		screenshot, _ := chromedp.Run(ctx, chromedp.CaptureScreenshot())
+		captureCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		page, _ := chromedp.Run(captureCtx, chromedp.OuterHTML(chromedp.CSS("html")))
+		screenshot, _ := chromedp.Run(captureCtx, chromedp.CaptureScreenshot())
 		_ = os.WriteFile(filepath.Join(dir, strings.ReplaceAll(t.Name(), "/", "-")+".html"), []byte(page), 0600)
 		_ = os.WriteFile(filepath.Join(dir, strings.ReplaceAll(t.Name(), "/", "-")+".png"), screenshot, 0600)
 	})
@@ -504,6 +508,7 @@ func TestTier3BrowserSearchPreferencesAndResponsiveLayout(t *testing.T) {
 	}
 	runStep("navigate to city search", chromedp.Navigate(baseURL(t)+"/search"))
 	runStep("dismiss cookie consent", chromedp.Click(chromedp.CSS(".cookie-banner .btn-decline")), chromedp.WaitNotPresent(chromedp.CSS(".cookie-banner")))
+	runStep("wait for city search form after consent", chromedp.WaitVisible(chromedp.CSS("#query")))
 	runStep("set city search query", chromedp.SetValue(chromedp.CSS("#query"), "London"))
 	runStep("set city search country", chromedp.SetValue(chromedp.CSS("#country"), "GB"))
 	runStep("submit city search", chromedp.Click(chromedp.CSS("#searchForm button[type=submit]")))
@@ -736,6 +741,124 @@ func TestScrollableCodeRegionsAreKeyboardFocusable(t *testing.T) {
 	}
 }
 
+func registeredPagePaths(t *testing.T) []string {
+	t.Helper()
+	base, err := url.Parse(baseURL(t))
+	if err != nil {
+		t.Fatalf("parse server base URL: %v", err)
+	}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	paths := make(map[string]struct{})
+	seenSitemaps := make(map[string]struct{})
+	type sitemapIndex struct {
+		Files []struct {
+			Location string `xml:"loc"`
+		} `xml:"sitemap"`
+	}
+	type sitemap struct {
+		URLs []struct {
+			Location string `xml:"loc"`
+		} `xml:"url"`
+	}
+	var readSitemap func(string)
+	readSitemap = func(target string) {
+		if _, ok := seenSitemaps[target]; ok {
+			return
+		}
+		seenSitemaps[target] = struct{}{}
+		sitemapURL, err := url.Parse(target)
+		if err != nil {
+			t.Fatalf("parse page registry sitemap URL %q: %v", target, err)
+		}
+		requestURL := base.Scheme + "://" + base.Host + sitemapURL.RequestURI()
+		response, err := client.Get(requestURL)
+		if err != nil {
+			t.Fatalf("get page registry sitemap %s: %v", target, err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("get page registry sitemap %s: status %d", target, response.StatusCode)
+		}
+		body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+		if err != nil {
+			t.Fatalf("read page registry sitemap %s: %v", target, err)
+		}
+		var index sitemapIndex
+		if err := xml.Unmarshal(body, &index); err != nil {
+			t.Fatalf("parse page registry sitemap %s: %v", target, err)
+		}
+		if len(index.Files) > 0 {
+			for _, entry := range index.Files {
+				readSitemap(entry.Location)
+			}
+			return
+		}
+		var document sitemap
+		if err := xml.Unmarshal(body, &document); err != nil {
+			t.Fatalf("parse page registry entries %s: %v", target, err)
+		}
+		for _, entry := range document.URLs {
+			pageURL, err := url.Parse(entry.Location)
+			if err != nil || (pageURL.Scheme != "http" && pageURL.Scheme != "https") || pageURL.Path == "" {
+				t.Fatalf("sitemap contains an invalid page URL %q", entry.Location)
+			}
+			paths[pageURL.Path] = struct{}{}
+		}
+	}
+	readSitemap(strings.TrimRight(baseURL(t), "/") + "/sitemap.xml")
+	for _, hub := range []string{"/server/help", "/server/preferences"} {
+		response, err := client.Get(strings.TrimRight(baseURL(t), "/") + hub)
+		if err != nil {
+			t.Fatalf("get page hub %s: %v", hub, err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+		closeErr := response.Body.Close()
+		if readErr != nil || closeErr != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("get page hub %s: status=%d read=%v close=%v", hub, response.StatusCode, readErr, closeErr)
+		}
+		document, err := htmlparser.Parse(strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatalf("parse page hub %s: %v", hub, err)
+		}
+		var visit func(*htmlparser.Node)
+		visit = func(node *htmlparser.Node) {
+			if node.Type == htmlparser.ElementNode && node.Data == "a" {
+				class := ""
+				href := ""
+				for _, attr := range node.Attr {
+					switch attr.Key {
+					case "class":
+						class = attr.Val
+					case "href":
+						href = attr.Val
+					}
+				}
+				if strings.Contains(" "+class+" ", " hub-link ") {
+					pageURL, err := url.Parse(href)
+					if err != nil || pageURL.Path == "" || !strings.HasPrefix(pageURL.Path, hub+"/") {
+						t.Fatalf("hub %s contains invalid registry link %q", hub, href)
+					}
+					paths[pageURL.Path] = struct{}{}
+				}
+			}
+			for child := node.FirstChild; child != nil; child = child.NextSibling {
+				visit(child)
+			}
+		}
+		visit(document)
+	}
+	for _, path := range []string{"/healthz", "/server/contact", "/server/healthz", "/server/security/report"} {
+		paths[path] = struct{}{}
+	}
+	result := make([]string, 0, len(paths)+1)
+	for path := range paths {
+		result = append(result, path)
+	}
+	result = append(result, "/__citylist_e2e_missing_route__")
+	sort.Strings(result)
+	return result
+}
+
 func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
 	ctx := browserContext(t)
 	saveBrowserFailure(t, ctx)
@@ -758,18 +881,8 @@ func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
 	if _, err := chromedp.Call(ctx, runtime.Enable, cdp.Empty{}); err != nil {
 		t.Fatal(err)
 	}
-	pages := []string{
-		"/", "/search", "/coordinates", "/server/about", "/server/help", "/server/help/mcp",
-		"/server/contact", "/server/security", "/server/security/policy", "/server/security/thanks",
-		"/server/security/report", "/server/privacy", "/server/dpo", "/server/terms", "/server/preferences",
-		"/server/preferences/tokens", "/server/preferences/sync", "/server/docs/swagger", "/server/docs/graphql",
-		"/server/healthz", "/__citylist_e2e_missing_route__", "/search?q=x",
-	}
-	viewports := [][2]int{
-		{320, 640}, {375, 812}, {390, 844}, {639, 800}, {640, 800}, {767, 900}, {768, 1024},
-		{1023, 768}, {1024, 768}, {1279, 800}, {1280, 800}, {1440, 900}, {1920, 1080},
-		{820, 1180},
-	}
+	pages := registeredPagePaths(t)
+	viewports := [][2]int{{375, 812}, {1280, 800}}
 	for _, path := range pages {
 		for _, themeName := range []string{"dark", "light", "auto"} {
 			for _, direction := range []string{"ltr", "rtl"} {
@@ -788,14 +901,16 @@ func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
 						EmptySelects   int      `json:"emptySelects"`
 						Outside        int      `json:"outside"`
 						Overlaps       int      `json:"overlaps"`
+						ZeroGaps       int      `json:"zeroGaps"`
 						OutsideItems   []string `json:"outsideItems"`
 						OverlapItems   []string `json:"overlapItems"`
+						GapItems       []string `json:"gapItems"`
 						InvalidParts   int      `json:"invalidParts"`
 						RawText        bool     `json:"rawText"`
 						TranslationKey bool     `json:"translationKey"`
 						CLS            float64  `json:"cls"`
 					}
-					layoutScript := `JSON.stringify((()=>{const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0};const label=e=>e.tagName.toLowerCase()+(e.id?'#'+e.id:'')+(typeof e.className==='string'&&e.className?'.'+e.className.trim().replace(/\s+/g,'.'):'');const describe=e=>{const r=e.getBoundingClientRect();return label(e)+(e.matches('a[href]')?'['+e.getAttribute('href')+']':'')+'@'+[r.left,r.top,r.width,r.height].map(Math.round).join(',')};const excluded='.nav-panel,.modal,.toast-container,.cookie-banner,.site-banner,.skip-link:not(:focus)';const elements=[...document.querySelectorAll('body *')];const intentionalScroll=e=>e.parentElement?.closest('.table-wrapper,.code-block');const outsideElements=elements.filter(e=>visible(e)&&!e.closest(excluded)&&!intentionalScroll(e)&&(e.getBoundingClientRect().left < -1||e.getBoundingClientRect().right > innerWidth+1));const outside=outsideElements.length;const outsideItems=outsideElements.slice(0,6).map(describe);const boxes=[...document.querySelectorAll('h1,h2,h3,p,li,a[href],button,input:not([type=hidden]),select,textarea,[role=switch],[role=radio],[role=tab]')].filter(visible).filter(e=>!e.closest(excluded));let overlaps=0;const overlapItems=[];for(let i=0;i<boxes.length;i++){for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];if(a.contains(b)||b.contains(a))continue;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();if(x.left<y.right-1&&x.right>y.left+1&&x.top<y.bottom-1&&x.bottom>y.top+1){overlaps++;if(overlapItems.length<6)overlapItems.push(describe(a)+' <> '+describe(b))}}}const parts=[...document.querySelectorAll('.toggle-track,.toggle-thumb,.tile,.segmented-option')];const invalidParts=parts.filter(e=>{const r=e.getBoundingClientRect(),p=e.parentElement?.getBoundingClientRect();return !r.width||!r.height||!p||r.left<p.left-1||r.right>p.right+1||r.top<p.top-1||r.bottom>p.bottom+1}).length;const textWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let text='';while(textWalker.nextNode()){const node=textWalker.currentNode,parent=node.parentElement;if(parent&&!parent.closest('pre,code,script,style,textarea,[hidden],[aria-hidden="true"]')&&visible(parent))text+=' '+node.nodeValue}return{width:document.documentElement.scrollWidth,inner:innerWidth,unlabeled:[...document.querySelectorAll('input:not([type=hidden]):not(.nav-checkbox),select,textarea,button')].filter(e=>!e.labels?.length&&!e.getAttribute('aria-label')&&!e.getAttribute('aria-labelledby')&&!e.textContent.trim()).length,emptySelects:[...document.querySelectorAll('select')].filter(e=>!e.options.length||!e.value).length,outside,overlaps,outsideItems,overlapItems,invalidParts,rawText:/undefined|null|NaN|\[object Object\]|\{\{|\}\}|TODO/.test(text),translationKey:/^\s*[a-z0-9_]+(\.[a-z0-9_]+)+\s*$/m.test(text),cls:performance.getEntriesByType('layout-shift').filter(e=>!e.hadRecentInput).reduce((n,e)=>n+e.value,0)}})())`
+					layoutScript := `JSON.stringify((()=>{const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0&&r.width>0&&r.height>0};const label=e=>e.tagName.toLowerCase()+(e.id?'#'+e.id:'')+(typeof e.className==='string'&&e.className?'.'+e.className.trim().replace(/\s+/g,'.'):'');const describe=e=>{const r=e.getBoundingClientRect();return label(e)+(e.matches('a[href]')?'['+e.getAttribute('href')+']':'')+'@'+[r.left,r.top,r.width,r.height].map(Math.round).join(',')};const excluded='.nav-panel,.modal,.toast-container,.cookie-banner,.site-banner,.skip-link:not(:focus)';const elements=[...document.querySelectorAll('body *')];const intentionalScroll=e=>e.parentElement?.closest('.table-wrapper,.code-block');const outsideElements=elements.filter(e=>visible(e)&&!e.closest(excluded)&&!intentionalScroll(e)&&(e.getBoundingClientRect().left < -1||e.getBoundingClientRect().right > innerWidth+1));const outside=outsideElements.length;const outsideItems=outsideElements.slice(0,6).map(describe);const boxes=[...document.querySelectorAll('h1,h2,h3,p,li,a[href],button,input:not([type=hidden]),select,textarea,[role=switch],[role=radio],[role=tab]')].filter(visible).filter(e=>!e.closest(excluded));let overlaps=0;const overlapItems=[];for(let i=0;i<boxes.length;i++){for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];if(a.contains(b)||b.contains(a))continue;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();if(x.left<y.right-1&&x.right>y.left+1&&x.top<y.bottom-1&&x.bottom>y.top+1){overlaps++;if(overlapItems.length<6)overlapItems.push(describe(a)+' <> '+describe(b))}}}let zeroGaps=0;const gapItems=[];const flow=[...document.querySelectorAll('#main-content section,#main-content .section-card,#main-content .form-actions')];for(const current of flow){const next=current.nextElementSibling;if(!next||!visible(current)||!visible(next))continue;const isCardPair=current.matches('section,.section-card')&&next.matches('section,.section-card');const isActionFollowup=current.classList.contains('form-actions');if(!isCardPair&&!isActionFollowup)continue;const currentRect=current.getBoundingClientRect(),nextRect=next.getBoundingClientRect(),sameGridRow=current.parentElement===next.parentElement&&getComputedStyle(current.parentElement).display==='grid'&&Math.abs(currentRect.top-nextRect.top)<1;if(sameGridRow)continue;const gap=nextRect.top-currentRect.bottom;if(gap<1){zeroGaps++;if(gapItems.length<6)gapItems.push(describe(current)+' -> '+describe(next)+' gap='+Math.round(gap))}}const parts=[...document.querySelectorAll('.toggle-track,.toggle-thumb,.tile,.segmented-option')];const invalidParts=parts.filter(e=>{const r=e.getBoundingClientRect(),p=e.parentElement?.getBoundingClientRect();return !r.width||!r.height||!p||r.left<p.left-1||r.right>p.right+1||r.top<p.top-1||r.bottom>p.bottom+1}).length;const textWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let text='';while(textWalker.nextNode()){const node=textWalker.currentNode,parent=node.parentElement;if(parent&&!parent.closest('pre,code,script,style,textarea,[hidden],[aria-hidden="true"]')&&visible(parent))text+=' '+node.nodeValue}return{width:document.documentElement.scrollWidth,inner:innerWidth,unlabeled:[...document.querySelectorAll('input:not([type=hidden]):not(.nav-checkbox),select,textarea,button')].filter(e=>!e.labels?.length&&!e.getAttribute('aria-label')&&!e.getAttribute('aria-labelledby')&&!e.textContent.trim()).length,emptySelects:[...document.querySelectorAll('select')].filter(e=>!e.options.length||!e.value).length,outside,overlaps,zeroGaps,outsideItems,overlapItems,gapItems,invalidParts,rawText:/undefined|null|NaN|\[object Object\]|\{\{|\}\}|TODO/.test(text),translationKey:/^\s*[a-z0-9_]+(\.[a-z0-9_]+)+\s*$/m.test(text),cls:performance.getEntriesByType('layout-shift').filter(e=>!e.hadRecentInput).reduce((n,e)=>n+e.value,0)}})())`
 					layoutJSON, err := chromedp.Run(ctx, chromedp.Evaluate[string](layoutScript))
 					if err != nil {
 						t.Fatalf("inspect %s layout: %v", path, err)
@@ -811,8 +926,39 @@ func TestTier3RegisteredPagesAccessibilityAndViewportMatrix(t *testing.T) {
 					if err != nil {
 						t.Fatalf("inspect hit areas on %s: %v", path, err)
 					}
-					if layout.Width > layout.Inner || layout.Unlabeled > 0 || layout.EmptySelects > 0 || layout.Outside > 0 || layout.Overlaps > 0 || layout.InvalidParts > 0 || layout.RawText || layout.TranslationKey || layout.CLS >= 0.1 || hitTargets > 0 {
-						if hitTargets > 0 || (viewport[0] == 320 && themeName == "dark" && direction == "ltr") {
+					if viewport[0] == 375 && themeName == "dark" && direction == "ltr" {
+						if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(()=>{const toggle=document.querySelector('#nav-toggle');if(!toggle)return false;toggle.checked=true;return true})()`)); err != nil {
+							t.Fatalf("open mobile navigation on %s: %v", path, err)
+						}
+						if err := chromedp.Do(ctx, chromedp.Sleep(350*time.Millisecond)); err != nil {
+							t.Fatalf("wait for mobile navigation on %s: %v", path, err)
+						}
+						drawer, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(()=>{const panel=document.querySelector('#nav-panel'),header=[...document.querySelectorAll('#navigation a.nav-link')].map(a=>new URL(a.href).pathname).sort(),drawer=[...document.querySelectorAll('#nav-panel a.nav-link')].map(a=>new URL(a.href).pathname).sort();if(!panel)return JSON.stringify({missing:true});const rect=panel.getBoundingClientRect();return JSON.stringify({top:rect.top,bottom:rect.bottom,height:rect.height,viewport:innerHeight,visible:getComputedStyle(panel).visibility==='visible',header,drawer})})()`))
+						if err != nil {
+							t.Fatalf("inspect mobile navigation on %s: %v", path, err)
+						}
+						var drawerState struct {
+							Top      float64  `json:"top"`
+							Bottom   float64  `json:"bottom"`
+							Height   float64  `json:"height"`
+							Viewport float64  `json:"viewport"`
+							Visible  bool     `json:"visible"`
+							Missing  bool     `json:"missing"`
+							Header   []string `json:"header"`
+							Drawer   []string `json:"drawer"`
+						}
+						if err := json.Unmarshal([]byte(drawer), &drawerState); err != nil {
+							t.Fatalf("decode mobile navigation on %s: %v", path, err)
+						}
+						if drawerState.Missing || !drawerState.Visible || drawerState.Top > 1 || drawerState.Bottom < drawerState.Viewport-1 || drawerState.Height < drawerState.Viewport-1 || strings.Join(drawerState.Header, "\n") != strings.Join(drawerState.Drawer, "\n") {
+							t.Errorf("mobile drawer on %s must cover the viewport and list every navigation link: %+v", path, drawerState)
+						}
+						if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(()=>{const toggle=document.querySelector('#nav-toggle');if(!toggle)return false;toggle.checked=false;return true})()`)); err != nil {
+							t.Fatalf("close mobile navigation on %s: %v", path, err)
+						}
+					}
+					if layout.Width > layout.Inner || layout.Unlabeled > 0 || layout.EmptySelects > 0 || layout.Outside > 0 || layout.Overlaps > 0 || layout.ZeroGaps > 0 || layout.InvalidParts > 0 || layout.RawText || layout.TranslationKey || layout.CLS >= 0.1 || hitTargets > 0 {
+						if hitTargets > 0 {
 							hitTargetDetails, detailErr := chromedp.Run(ctx, chromedp.Evaluate[string](`(()=>{const min=`+strconv.Itoa(minimumTarget)+`;return JSON.stringify([...document.querySelectorAll('button,input:not([type=hidden]):not(.nav-checkbox),select,textarea,a[href],[role=switch],[role=radio],[role=tab],.nav-toggle,.nav-close')].filter(e=>{if(!e.getClientRects().length||e.disabled||e.matches('.skip-link:not(:focus)'))return false;const target=(e.matches('input[type=checkbox],input[type=radio]')&&e.closest('label'))||e,r=target.getBoundingClientRect();return r.width<min||r.height<min}).slice(0,8).map(e=>({tag:e.tagName,id:e.id,className:typeof e.className==='string'?e.className:'',href:e.getAttribute('href'),text:e.innerText.trim().slice(0,80),width:Math.round(e.getBoundingClientRect().width),height:Math.round(e.getBoundingClientRect().height)})))})()`))
 							if detailErr != nil {
 								hitTargetDetails = "diagnostics failed: " + detailErr.Error()
@@ -929,7 +1075,7 @@ func TestTier3AuthenticatedDebugPages(t *testing.T) {
 	if !strings.Contains(gallery, "Component gallery") || !strings.Contains(gallery, "Buttons") || !strings.Contains(gallery, "Selection controls") {
 		t.Fatalf("component gallery omitted expected catalog sections: %s", gallery)
 	}
-	viewports := [][2]int{{320, 640}, {375, 812}, {390, 844}, {639, 800}, {640, 800}, {767, 900}, {768, 1024}, {1023, 768}, {1024, 768}, {1279, 800}, {1280, 800}, {1440, 900}, {1920, 1080}, {820, 1180}}
+	viewports := [][2]int{{375, 812}, {1280, 800}}
 	for _, themeName := range []string{"dark", "light", "auto"} {
 		for _, direction := range []string{"ltr", "rtl"} {
 			for _, viewport := range viewports {

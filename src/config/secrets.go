@@ -54,12 +54,18 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 		if values == nil {
 			values = map[string]interface{}{}
 		}
+		cacheSecrets := nestedMap(values, "cache")
+		normalizeCanonicalConfigLayout(values)
+		if len(cacheSecrets) > 0 {
+			values["cache"] = cacheSecrets
+		}
 	}
 	mergeMissingConfigMap(values, legacySecrets)
 
 	server := nestedMap(values, "server")
 	backup := nestedMap(server, "backup")
 	database := nestedMap(server, "database")
+	cache := nestedMap(values, "cache")
 	security := nestedMap(server, "security")
 	notifications := nestedMap(server, "notifications")
 	email := nestedMap(notifications, "email")
@@ -126,6 +132,22 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 	legacyConfigHasSecrets, err := configFilesContainLegacySecrets(configPath)
 	if err != nil {
 		return "", err
+	}
+	if value := stringValue(database["password"]); value != "" {
+		cfg.Server.Database.Password = value
+	} else if cfg.Server.Database.Password != "" {
+		database["password"] = cfg.Server.Database.Password
+	}
+	if value := stringValue(cache["password"]); value != "" {
+		cfg.Server.Cache.Password = value
+	} else if cfg.Server.Cache.Password != "" {
+		cache["password"] = cfg.Server.Cache.Password
+	}
+	if value := stringValue(cache["url"]); value != "" {
+		cfg.Server.Cache.URL = value
+	} else if cacheURLHasCredential(cfg.Server.Cache.URL) {
+		cache["url"] = cfg.Server.Cache.URL
+		legacyConfigHasSecrets = true
 	}
 	if value := stringValue(database["token"]); value != "" {
 		cfg.Server.Database.Token = value
@@ -334,8 +356,9 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 			cfg.GeneratedSecrets = append(cfg.GeneratedSecrets, "server.metrics.auth.tokens."+name)
 		}
 	}
-	if generatedToken != "" || generatedKey || generatedMetricsTokens || generatedWebhookSecrets || legacyConfigHasSecrets || backupPasswordNeedsEncryption || dnsCredentialsNeedsEncryption {
+	if generatedToken != "" || generatedKey || generatedMetricsTokens || generatedWebhookSecrets || legacyConfigHasSecrets || backupPasswordNeedsEncryption || dnsCredentialsNeedsEncryption || cfg.Server.Database.Password != "" || cfg.Server.Cache.Password != "" || cacheURLHasCredential(cfg.Server.Cache.URL) || cfg.Server.Notifications.Email.SMTP.Password != "" {
 		server["database"] = database
+		values["cache"] = cache
 		server["backup"] = backup
 		server["security"] = security
 		letsEncrypt["dns_credentials"] = dnsCredentials
@@ -366,9 +389,20 @@ func loadSecrets(secretsPath, configPath string, cfg *Config, mergedConfig []byt
 	return generatedToken, nil
 }
 
+func cacheURLHasCredential(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	return err == nil && parsed.User != nil
+}
+
 func databaseURLHasCredential(rawURL string) bool {
 	if parsed, err := url.Parse(rawURL); err == nil && parsed.User != nil {
 		return true
+	}
+	for _, part := range strings.FieldsFunc(rawURL, func(value rune) bool { return value == ' ' || value == ';' || value == '&' || value == '?' }) {
+		key, value, found := strings.Cut(part, "=")
+		if found && value != "" && (strings.EqualFold(key, "password") || strings.EqualFold(key, "pwd") || strings.EqualFold(key, "token") || strings.EqualFold(key, "authtoken")) {
+			return true
+		}
 	}
 	for _, part := range strings.SplitN(rawURL, "?", 2)[1:] {
 		for _, option := range strings.Split(part, "&") {
@@ -448,6 +482,7 @@ func ValidOperatorToken(token string) bool {
 }
 
 func writeSecretsAtomically(path string, values map[string]interface{}) error {
+	normalizeRuntimeConfigLayout(values)
 	data, err := yaml.Marshal(values)
 	if err != nil {
 		return err
@@ -475,6 +510,7 @@ func PreserveRestoreSecrets(configPath, operatorToken, backupPassword string) (s
 		if err := yaml.Unmarshal(data, &values); err != nil {
 			return "", false, fmt.Errorf("parse restored secrets.yml: %w", err)
 		}
+		normalizeCanonicalConfigLayout(values)
 	}
 	if values == nil {
 		values = map[string]interface{}{}
@@ -535,6 +571,7 @@ func ReplaceEncryptionKey(configPath string, key []byte) error {
 		if err = yaml.Unmarshal(data, &values); err != nil {
 			return err
 		}
+		normalizeCanonicalConfigLayout(values)
 	}
 	if values == nil {
 		values = map[string]interface{}{}

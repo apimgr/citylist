@@ -5,10 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -196,21 +193,10 @@ func TestNVDRequestURLAndUpdateAgainstLocalFixture(t *testing.T) {
 	}
 }
 
-func TestGeoIPChecksumParsingAndFailedUpdateLeavesExistingData(t *testing.T) {
-	digest := sha256.Sum256([]byte("database"))
-	if got, err := parseSHA256(fmt.Sprintf("%x  database.mmdb\n", digest)); err != nil || got != hex.EncodeToString(digest[:]) {
-		t.Fatalf("parseSHA256() = %q, %v", got, err)
-	}
-	for _, input := range []string{"", "not-a-digest", strings.Repeat("z", 64)} {
-		if _, err := parseSHA256(input); err == nil {
-			t.Errorf("parseSHA256(%q) accepted invalid checksum", input)
-		}
-	}
-
+func TestGeoIPInvalidDatabasePreservesPreviousFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, ".sha256") {
-			_, _ = fmt.Fprintf(w, "%x  %s\n", digest, filepath.Base(strings.TrimSuffix(r.URL.Path, ".sha256")))
-			return
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			t.Errorf("GeoIP updater requested forbidden checksum sidecar %q", r.URL.Path)
 		}
 		_, _ = io.WriteString(w, "wrong database contents")
 	}))
@@ -221,12 +207,12 @@ func TestGeoIPChecksumParsingAndFailedUpdateLeavesExistingData(t *testing.T) {
 	if err := os.MkdirAll(directory, 0750); err != nil {
 		t.Fatal(err)
 	}
-	previous := filepath.Join(directory, "iptoasn-asn.mmdb")
+	previous := filepath.Join(directory, "origin-asn.mmdb")
 	if err := os.WriteFile(previous, []byte("previous"), 0640); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateGeoIP(context.Background(), directory, client); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
-		t.Fatalf("UpdateGeoIP() error = %v, want checksum mismatch", err)
+	if err := UpdateGeoIP(context.Background(), directory, client); err == nil || !strings.Contains(err.Error(), "open database for validation") {
+		t.Fatalf("UpdateGeoIP() error = %v, want MMDB validation error", err)
 	}
 	got, err := os.ReadFile(previous)
 	if err != nil || string(got) != "previous" {

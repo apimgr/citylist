@@ -169,16 +169,20 @@ func (s *Server) readLocalBrandingImage(value string) (result brandingImage, ret
 	if contentType == "" {
 		return brandingImage{}, fmt.Errorf("branding image extension is not supported")
 	}
-	if s.configDir == "" {
+	if s.dataDir == "" {
 		return brandingImage{}, fmt.Errorf("branding image directory is not configured")
 	}
-	assetsDir := filepath.Join(s.configDir, "assets")
-	directory, err := os.Lstat(assetsDir)
+	assetsDir := filepath.Join(s.dataDir, "assets")
+	resolvedAssetsDir, err := filepath.EvalSymlinks(assetsDir)
+	if err != nil {
+		return brandingImage{}, fmt.Errorf("branding image directory must be a private directory")
+	}
+	directory, err := os.Stat(resolvedAssetsDir)
 	if err != nil || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 {
 		return brandingImage{}, fmt.Errorf("branding image directory must be a private directory")
 	}
-	path := filepath.Join(assetsDir, value)
-	before, err := os.Lstat(path)
+	path := filepath.Join(resolvedAssetsDir, value)
+	before, err := os.Stat(path)
 	if err != nil {
 		return brandingImage{}, err
 	}

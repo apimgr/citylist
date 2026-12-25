@@ -19,7 +19,7 @@
 }
 .section-card {
     container-type: inline-size;
-    margin-block: var(--space-4);
+    margin-block: var(--space-6);
     padding: var(--space-6);
     border: var(--border-width) solid var(--color-border);
     border-radius: var(--radius-lg);
@@ -160,6 +160,7 @@
 
 .stats-grid dd { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-semibold); }
 .feature-list { display: grid; gap: var(--space-3); padding-inline-start: var(--space-4); }
+.feature-list > li { min-inline-size: 0; overflow-wrap: anywhere; }
 
 .code-block {
     display: grid;

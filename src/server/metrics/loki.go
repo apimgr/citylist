@@ -66,6 +66,18 @@ func (s *LogStore) RegisterSecret(secret string) {
 	s.mu.Unlock()
 }
 
+// SanitizeFields returns a copy with configured credentials and sensitive keys redacted.
+func (s *LogStore) SanitizeFields(fields map[string]any) map[string]any {
+	s.mu.Lock()
+	secrets := append([]string(nil), s.secrets...)
+	s.mu.Unlock()
+	result := make(map[string]any, len(fields))
+	for key, value := range fields {
+		result[key] = redactValue(key, value, secrets)
+	}
+	return result
+}
+
 // Entries returns a bounded, newest-first-independent chronological snapshot.
 func (s *LogStore) Entries(maxEntries int, maxAge time.Duration) []map[string]any {
 	s.mu.Lock()

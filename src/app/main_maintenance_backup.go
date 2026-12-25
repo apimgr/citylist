@@ -43,7 +43,7 @@ func runBackupCommand(configPath, configDir, dataDir, backupDir, outputPath stri
 		if err != nil {
 			return err
 		}
-	} else if cfg.Server.Database.Cache.Enabled {
+	} else {
 		var err error
 		databasePath, err = resolveDatabaseCachePath(cfg.Server.Database.Cache.Path, dataDir)
 		if err != nil {
@@ -222,7 +222,6 @@ func runRestoreCommand(backupPath, configPath, configDir, dataDir, backupDir str
 		}
 	} else {
 		remoteConfig := *cfg
-		remoteConfig.Server.Database.Cache.Enabled = false
 		remoteStore, err = openConfiguredDatabase(&remoteConfig, dataDir)
 		if err != nil {
 			return fmt.Errorf("open remote database for restore: %w", err)
@@ -235,7 +234,7 @@ func runRestoreCommand(backupPath, configPath, configDir, dataDir, backupDir str
 		if err := authorizeBackupRestore(remoteEmpty, cfg); err != nil {
 			return err
 		}
-		if cfg.Server.Database.Cache.Enabled {
+		if config.NormalizeDatabaseDriver(cfg.Server.Database.Driver) != "sqlite" {
 			databasePath, err = resolveDatabaseCachePath(cfg.Server.Database.Cache.Path, dataDir)
 			if err != nil {
 				return err
@@ -385,7 +384,12 @@ func backupOptions(configPath, configDir, dataDir, databasePath, backupDir strin
 }
 
 func configuredTLSFiles(cfg *config.Config) []string {
-	return []string{cfg.Server.Cache.TLSCA, cfg.Server.Cache.TLSCert, cfg.Server.Cache.TLSKey}
+	return []string{
+		cfg.Server.Cache.TLSCA, cfg.Server.Cache.TLSCert, cfg.Server.Cache.TLSKey,
+		cfg.Server.Logs.Syslog.TLSCAFile,
+		cfg.Server.Logs.Syslog.TLSClientCertFile,
+		cfg.Server.Logs.Syslog.TLSClientKeyFile,
+	}
 }
 
 func configuredExternalTLSFiles(cfg *config.Config) []backup.ExternalTLSFile {
@@ -591,7 +595,7 @@ func runScheduledBackup(ctx context.Context, kind, configPath, configDir, dataDi
 		if err != nil {
 			return err
 		}
-	} else if cfg.Server.Database.Cache.Enabled {
+	} else {
 		var err error
 		databasePath, err = resolveDatabaseCachePath(cfg.Server.Database.Cache.Path, dataDir)
 		if err != nil {

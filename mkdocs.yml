@@ -100,6 +100,7 @@ nav:
       - CLI Reference: cli.md
       - Security: security.md
       - Integrations: integrations.md
+      - Data sources: data-sources.md
   - Development:
       - Contributing: development.md
       - Translating: translating.md

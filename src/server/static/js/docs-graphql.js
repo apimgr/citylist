@@ -14,7 +14,7 @@
         return result;
     };
     const defaultQuery = `query {
-  cities(search: "Tokyo", limit: 5) {
+  searchCities(q: "Tokyo", limit: 5) {
     id
     name
     country

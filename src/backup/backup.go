@@ -379,22 +379,30 @@ type sourceFile struct {
 func collectSources(ctx context.Context, options Options, databasePath, sanitizedSecrets string) ([]sourceFile, error) {
 	var result []sourceFile
 	add := func(sourcePath, target, name string) error {
-		info, err := os.Lstat(sourcePath)
+		info, err := os.Stat(sourcePath)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refuse symlink backup source %q", sourcePath)
-		}
 		if info.IsDir() {
+			resolvedPath, err := filepath.EvalSymlinks(sourcePath)
+			if err != nil {
+				return fmt.Errorf("resolve backup directory %q: %w", sourcePath, err)
+			}
+			sourcePath = resolvedPath
 			return filepath.WalkDir(sourcePath, func(path string, entry os.DirEntry, walkErr error) error {
 				if walkErr != nil {
 					return walkErr
 				}
 				if path == sourcePath || entry.IsDir() {
+					return nil
+				}
+				if target == "data" && entry.Type()&os.ModeSymlink != 0 {
+					return nil
+				}
+				if target == "data" && !entry.Type().IsRegular() {
 					return nil
 				}
 				if target == "data" {
@@ -403,9 +411,9 @@ func collectSources(ctx context.Context, options Options, databasePath, sanitize
 					if cleanPath == cleanDatabasePath || strings.HasPrefix(cleanPath, cleanDatabasePath+"-") {
 						return nil
 					}
-				}
-				if entry.Type()&os.ModeSymlink != 0 {
-					return fmt.Errorf("refuse symlink backup source %q", path)
+					if filepath.Clean(filepath.Join(sourcePath, "assets")) == filepath.Clean(path) || strings.HasPrefix(filepath.Clean(path), filepath.Clean(filepath.Join(sourcePath, "assets"))+string(filepath.Separator)) {
+						return nil
+					}
 				}
 				relative, err := filepath.Rel(sourcePath, path)
 				if err != nil {
@@ -436,7 +444,6 @@ func collectSources(ctx context.Context, options Options, databasePath, sanitize
 	}
 	for _, item := range []struct{ source, archive string }{
 		{dropinDir, "server.d"},
-		{filepath.Join(options.ConfigDir, "assets"), "assets"},
 		{filepath.Join(options.ConfigDir, "security"), "security"},
 		{filepath.Join(options.ConfigDir, "template"), "template"},
 	} {
@@ -498,6 +505,9 @@ func collectSources(ctx context.Context, options Options, databasePath, sanitize
 			return nil, fmt.Errorf("backup referenced external TLS file: %w", err)
 		}
 	}
+	if err := add(filepath.Join(options.DataDir, "assets"), "data", "assets"); err != nil {
+		return nil, err
+	}
 	if options.IncludeData {
 		if err := add(options.DataDir, "data", ""); err != nil {
 			return nil, err
@@ -522,23 +532,20 @@ func addFile(path, target, name, sourcePath string, result *[]sourceFile) (retEr
 	if !filepath.IsLocal(filepath.FromSlash(name)) {
 		return fmt.Errorf("invalid backup path %q", name)
 	}
-	linkInfo, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
-	}
-	if linkInfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refuse symlink backup source %q", path)
 	}
 	input, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, input.Close()) }()
-	info, err := input.Stat()
+	openedInfo, err := input.Stat()
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
 		return fmt.Errorf("backup source %q is not a regular file", path)
 	}
 	hash := sha256.New()
@@ -546,7 +553,7 @@ func addFile(path, target, name, sourcePath string, result *[]sourceFile) (retEr
 		return err
 	}
 	*result = append(*result, sourceFile{path: path, file: ManifestFile{
-		Target: target, Path: name, SourcePath: sourcePath, Size: info.Size(), MTime: info.ModTime().Unix(), SHA256: hex.EncodeToString(hash.Sum(nil)),
+		Target: target, Path: name, SourcePath: sourcePath, Size: openedInfo.Size(), MTime: openedInfo.ModTime().Unix(), SHA256: hex.EncodeToString(hash.Sum(nil)),
 	}})
 	return nil
 }

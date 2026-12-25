@@ -54,7 +54,7 @@ func newBackupFixture(t *testing.T) *backupFixture {
 		sourceDB:   filepath.Join(root, "source.db"),
 		secrets:    filepath.Join(root, "tmp", "app_secrets.json"),
 	}
-	for _, directory := range []string{fixture.tempDir, fixture.configDir, filepath.Dir(fixture.database), fixture.backupDir} {
+	for _, directory := range []string{fixture.tempDir, fixture.configDir, filepath.Dir(fixture.database), filepath.Join(fixture.dataDir, "assets"), fixture.backupDir} {
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -74,10 +74,7 @@ func newBackupFixture(t *testing.T) *backupFixture {
 	if err := os.WriteFile(filepath.Join(fixture.configDir, "server.d", "site.yml"), []byte("title: old\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(fixture.configDir, "assets"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fixture.configDir, "assets", "remove-me.svg"), []byte("asset"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(fixture.dataDir, "assets", "remove-me.svg"), []byte("asset"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	createBackupTestDatabase(t, fixture.sourceDB, "initial")
@@ -154,6 +151,43 @@ func TestCollectSourcesArchivesReadOnlyLegacyDropinsAtCanonicalPath(t *testing.T
 	t.Fatalf("legacy drop-in was not archived under server.d/: %+v", sources)
 }
 
+func TestCollectSourcesIncludesOnlyRegularDataFiles(t *testing.T) {
+	fixture := newBackupFixture(t)
+	if err := os.MkdirAll(fixture.dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	regular := filepath.Join(fixture.dataDir, "assets", "brand.svg")
+	if err := os.MkdirAll(filepath.Dir(regular), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(regular, []byte("brand"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(regular, filepath.Join(fixture.dataDir, "linked.svg")); err != nil {
+		t.Fatal(err)
+	}
+	fixture.options.IncludeData = true
+	sources, err := collectSources(context.Background(), fixture.options, fixture.database, fixture.secrets)
+	if err != nil {
+		t.Fatalf("collectSources() error: %v", err)
+	}
+	foundRegular := false
+	for _, source := range sources {
+		if source.file.Target != "data" {
+			continue
+		}
+		if source.file.Path == "assets/brand.svg" {
+			foundRegular = true
+		}
+		if source.file.Path == "linked.svg" {
+			t.Fatal("data symlink was included in backup sources")
+		}
+	}
+	if !foundRegular {
+		t.Fatal("regular data file was not included in backup sources")
+	}
+}
+
 func copyBackupTestFile(source, destination string) (retErr error) {
 	input, err := os.Open(source)
 	if err != nil {
@@ -203,7 +237,7 @@ func TestCreateAndVerifyFullBackupContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readArchive() error: %v", err)
 	}
-	for _, name := range []string{"config/server.yml", "config/secrets.yml", "config/server.d/site.yml", "config/assets/remove-me.svg", "database/server.db", "database/app_secrets.json"} {
+	for _, name := range []string{"config/server.yml", "config/secrets.yml", "config/server.d/site.yml", "data/assets/remove-me.svg", "database/server.db", "database/app_secrets.json"} {
 		if _, ok := files[name]; !ok {
 			t.Errorf("backup is missing required file %q", name)
 		}
@@ -422,7 +456,7 @@ func TestIncrementalVerifyAndRestoreAppliesDeletion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fixture.configDir, "server.d", "site.yml"), []byte("title: changed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(fixture.configDir, "assets", "remove-me.svg")); err != nil {
+	if err := os.Remove(filepath.Join(fixture.dataDir, "assets", "remove-me.svg")); err != nil {
 		t.Fatal(err)
 	}
 	createBackupTestDatabase(t, fixture.sourceDB, "changed")
@@ -442,7 +476,7 @@ func TestIncrementalVerifyAndRestoreAppliesDeletion(t *testing.T) {
 	if manifest.Type != "incremental" || manifest.BaseBackup != baseName || manifest.SnapshotAt != snapshotAt.Format(time.RFC3339) {
 		t.Fatalf("incremental manifest = %#v", manifest)
 	}
-	if len(manifest.Deleted) != 1 || manifest.Deleted[0] != "config/assets/remove-me.svg" {
+	if len(manifest.Deleted) != 1 || manifest.Deleted[0] != "data/assets/remove-me.svg" {
 		t.Fatalf("incremental deleted paths = %#v, want removed asset", manifest.Deleted)
 	}
 	limits := DefaultLimits()
@@ -461,7 +495,7 @@ func TestIncrementalVerifyAndRestoreAppliesDeletion(t *testing.T) {
 	if _, err := Restore(context.Background(), incrementalPath, "", options, limits); err != nil {
 		t.Fatalf("Restore() incremental error: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(configDir, "assets", "remove-me.svg")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dataDir, "assets", "remove-me.svg")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted asset stat error = %v, want not-exist", err)
 	}
 	contents, err := os.ReadFile(filepath.Join(configDir, "server.d", "site.yml"))

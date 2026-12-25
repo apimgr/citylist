@@ -165,14 +165,16 @@
           "Query": "Schreibgeschützte Abfragen für Stadt- und ZIP-Code-Referenzdaten.",
           "City": "Stadtdatensatz aus dem eingebetteten weltweiten Datensatz.",
           "Zipcode": "US-ZIP-Code-Datensatz aus dem eingebetteten Datensatz.",
-          "Coordinates": "Geografischer Breiten- und Längengrad in Dezimalgrad."
+          "Coordinates": "Geografischer Breiten- und Längengrad in Dezimalgrad.",
+          "generated": "Ein strukturierter Antworttyp der öffentlichen Citylist-API."
         },
         "queries": {
           "cities": "Städte auflisten oder suchen, optional nach Land gefiltert.",
           "cityByID": "Stadt anhand ihrer GeoNames-Kennung suchen.",
           "nearestCity": "Nächstgelegene Stadt zu geografischen Koordinaten finden.",
           "zipcode": "US-ZIP-Code abrufen.",
-          "zipcodes": "US-ZIP-Codes nach Stadt und optionalem Bundesstaat suchen."
+          "zipcodes": "US-ZIP-Codes nach Stadt und optionalem Bundesstaat suchen.",
+          "generated": "Öffentliche, schreibgeschützte API-Abfrage."
         },
         "arguments": {
           "search": "Suchtext für Stadt- oder ZIP-Code-Datensätze.",
@@ -195,7 +197,8 @@
           "zipcode_lat": "Breitengrad in Dezimalgrad.",
           "zipcode_lon": "Längengrad in Dezimalgrad.",
           "coordinates_lat": "Breitengrad in Dezimalgrad.",
-          "coordinates_lon": "Längengrad in Dezimalgrad."
+          "coordinates_lon": "Längengrad in Dezimalgrad.",
+          "generated": "Ein Wert in der API-Antwort."
         }
       }
     },
@@ -1170,7 +1173,6 @@
       "error_load_config": "Konfiguration konnte nicht geladen werden: {error}",
       "error_configure_logging": "Protokollierung konnte nicht konfiguriert werden: {error}",
       "error_configure_access_logging": "Die Zugriffsprotokollierung konnte nicht konfiguriert werden: {error}",
-      "error_i2p_setting": "Ungültige I2P-Einstellung: {error}",
       "error_save_listener_config": "Die Listener-Konfiguration der ersten Ausführung konnte nicht gespeichert werden: {error}",
       "startup_initial_token": "Anfängliches Operator-Token (speichern Sie diesen Wert): {token}",
       "error_print_initial_token": "Das anfängliche Operator-Token kann nicht gedruckt werden",
@@ -1201,7 +1203,6 @@
       "startup_listening": "Starten des citylist-Servers auf {address}",
       "error_server": "Serverfehler: {error}",
       "error_close_database": "Datenbank konnte nicht geschlossen werden: {error}",
-      "help": "{binary} {version} – Suchdienst für globale Städte und US-Postleitzahlen\n\nVerwendung:\n  {binary} [flags]\n\nInformationen:\n  -h, --help Hilfe anzeigen\n  -v, --version Version anzeigen\n      --status Zeigt Serverstatus und -zustand an\n\nShell-Integration:\n      --shell-Vervollständigungen [SHELL] Shell-Vervollständigungen drucken\n      --shell init [SHELL] Shell-Init-Befehl drucken\n      --shell --help Shell-Hilfe anzeigen\n\nServerkonfiguration:\n      --mode {production|development|debug} Anwendungsmodus\n      --config DIR Konfigurationsverzeichnis\n      --data DIR Datenverzeichnis\n      --cache DIR Cache-Verzeichnis\n      --log DIR Protokollverzeichnis\n      --backup DIR Sicherungsverzeichnis\n      --pid-DATEI PID-Dateipfad\n      --address ADDR Listenadresse (Standard: [::])\n      --port PORT Listen-Port (Standard: zufällig 64000-64999, 80 im Container)\n      --i2p[=BOOL] Aktivieren oder deaktivieren Sie die optionale I2P-Eepsite\n      --baseurl PATH URL-Pfadpräfix (Standard: /)\n      --daemon Als Daemon ausführen\n      --debug Aktivieren Sie die Debug-Protokollierung\n      --color {auto|yes|no} Farbausgabe (Standard: auto)\n      --lang CODE Sprache für die Ausgabe (Standard: auto)\n\nServicemanagement:\n      --service CMD-Dienstverwaltung (führen Sie --service --help aus, um Einzelheiten zu erfahren)\n      --maintenance CMD-Wartungsvorgänge (führen Sie --maintenance --help aus, um Einzelheiten zu erfahren)\n      --update [CMD] Updates prüfen oder installieren (für Details --update --help ausführen)\n\nFühren Sie „{binary} <flag> --help“ (zum Beispiel „{binary} --service --help“) aus, um Befehlsdetails zu erhalten.",
       "maintenance_help": "Wartungsbefehle:\n  --maintenance Sicherung [file]\n  --maintenance Wiederherstellung <file>\n  --maintenance-Update [check|yes|branch {stable|beta|devel}]\n  --maintenance-Modus\n  --maintenance-Setup\n  --maintenance pgp {generate|rotate|publish|export|import|delete}\n  --maintenance-Token {list|revoke <prefix> [--yes]}\n  --maintenance geheime Drehung <name>\n  --maintenance Daten {export|delete} --owner <prefix>\n  --maintenance-Konformitätsbericht\n\nPGP-Schlüsselexport, -Import, geheime Rotation und Token-Widerruf erfordern eine Bedienerautorisierung und eine eingegebene Bestätigung.\nToken-Widerruf und Datenlöschung akzeptieren --yes, um die eingegebene Bestätigung in Skripten zu überspringen.",
       "service_help": "Dienstverwaltungsbefehle:\n\nstart – Starten Sie den Dienst\nstop – Stoppen Sie den Dienst\nrestart – Starten Sie den Dienst neu\nreload – Konfiguration ohne Neustart neu laden\n\n--install – Dienst installieren, aktivieren und starten\n--disable – Dienst stoppen und deaktivieren (Daten bleiben erhalten)\n--uninstall – Alles stoppen, deaktivieren und entfernen (binär bleiben)\n\nAktueller Stand:",
       "service_status_unavailable": "Status nicht verfügbar: {error}",

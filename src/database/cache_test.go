@@ -13,8 +13,8 @@ import (
 
 func TestCacheTablesIncludeEveryApplicationTable(t *testing.T) {
 	got := cacheTables()
-	if len(got) != 11 {
-		t.Fatalf("cache table count = %d, want 11: %v", len(got), got)
+	if len(got) != 13 {
+		t.Fatalf("cache table count = %d, want 13: %v", len(got), got)
 	}
 	for _, required := range []string{"owners", "api_tokens", "health_write_probe", "security_reports", "security_thanks", "project_pgp_key"} {
 		found := false
@@ -28,12 +28,36 @@ func TestCacheTablesIncludeEveryApplicationTable(t *testing.T) {
 			t.Errorf("cache table list is missing %q", required)
 		}
 	}
-	for _, excluded := range []string{"app_secrets", "audit_log", "rate_limits"} {
+	for _, excluded := range []string{"rate_limits"} {
 		for _, name := range got {
 			if name == excluded {
 				t.Errorf("cache table list must exclude %q", excluded)
 			}
 		}
+	}
+}
+
+func prepareCacheTestStore(t *testing.T, store *Store) {
+	t.Helper()
+	err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		for _, statement := range []string{
+			`CREATE TABLE IF NOT EXISTS citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`,
+			`CREATE TABLE IF NOT EXISTS mirror_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, row_key TEXT NOT NULL, op TEXT NOT NULL CHECK(op IN ('insert','update','delete')), row_data TEXT NOT NULL, base_updated_at TEXT, base_row TEXT, new_row TEXT, written_at TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS mirror_control (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+			`INSERT INTO mirror_control(key,value) VALUES('journal_enabled','1') ON CONFLICT(key) DO NOTHING`,
+		} {
+			if _, err := tx.ExecContext(context.Background(), statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installMirrorJournal(context.Background(), store); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -100,14 +124,21 @@ func TestConfigureLocalCacheRemovesExcludedRowsAndMigratesSnapshotMetadata(t *te
 		t.Fatalf("configure migrated cache: %v", err)
 	}
 	t.Cleanup(func() { _ = remote.cache.store.Close() })
-	for _, excluded := range []string{"app_secrets", "audit_log", "rate_limits"} {
+	for _, mirrored := range []string{"app_secrets", "audit_log"} {
 		var count int
-		if err := remote.cache.store.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, excluded).Scan(&count); err != nil {
+		if err := remote.cache.store.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, mirrored).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
-		if count != 0 {
-			t.Errorf("excluded table %q remains in local cache", excluded)
+		if count != 1 {
+			t.Errorf("required mirrored table %q is missing", mirrored)
 		}
+	}
+	var rateLimitCount int
+	if err := remote.cache.store.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='rate_limits'`).Scan(&rateLimitCount); err != nil {
+		t.Fatal(err)
+	}
+	if rateLimitCount != 0 {
+		t.Fatal("rate-limit counters were copied into the remote database mirror")
 	}
 	var metadataRows int
 	if err := remote.cache.store.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM cache_meta`).Scan(&metadataRows); err != nil {
@@ -169,6 +200,7 @@ func TestRemoteEmptinessCheckIncludesRemoteOnlyTables(t *testing.T) {
 		}
 	}
 	remote.remote = true
+	remote.dialect = "libsql"
 	if _, err := remote.writeDB.ExecContext(context.Background(), `INSERT INTO srv_app_secrets(name,value,updated_at) VALUES('cookie_signing_key','remote-only','2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +251,7 @@ func TestRemoteHasColumnBypassesLocalCacheSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote.remote = true
+	remote.dialect = "libsql"
 
 	cacheStore, err := OpenSQLite(filepath.Join(dir, "column-check-cache.db"), DefaultPoolConfig())
 	if err != nil {
@@ -357,6 +390,7 @@ func TestRemoteWriteSurvivesCacheRowFailureAndInvalidatesAffectedRow(t *testing.
 		}
 	}
 	remote.remote = true
+	remote.dialect = "libsql"
 	if _, err := remote.writeDB.ExecContext(context.Background(), `INSERT INTO srv_owners(id,last_seen_at) VALUES('affected',0)`); err != nil {
 		t.Fatal(err)
 	}
@@ -368,12 +402,7 @@ func TestRemoteWriteSurvivesCacheRowFailureAndInvalidatesAffectedRow(t *testing.
 	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
-		t.Fatal(err)
-	}
+	prepareCacheTestStore(t, cacheStore)
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO owners(id) VALUES('affected'),('unrelated')`); err != nil {
 		t.Fatal(err)
 	}
@@ -442,12 +471,7 @@ func TestOfflineCacheServesReadsAndRejectsWrites(t *testing.T) {
 	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
-		t.Fatal(err)
-	}
+	prepareCacheTestStore(t, cacheStore)
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO owners(id) VALUES('cached-owner')`); err != nil {
 		t.Fatal(err)
 	}
@@ -473,8 +497,19 @@ func TestOfflineCacheServesReadsAndRejectsWrites(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("offline cache read failed: %v", err)
 	}
-	if err := remote.Write(context.Background(), func(tx *sql.Tx) error { return nil }); err == nil || !strings.Contains(err.Error(), "offline read-only") {
-		t.Fatalf("offline cache write error = %v, want read-only rejection", err)
+	if err := remote.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `UPDATE owners SET last_seen_at=1 WHERE id='cached-owner'`)
+		return err
+	}); err != nil {
+		t.Fatalf("offline cache write failed: %v", err)
+	}
+	var lastSeen int64
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT last_seen_at FROM owners WHERE id='cached-owner'`).Scan(&lastSeen); err != nil || lastSeen != 1 {
+		t.Fatalf("offline cached write last_seen_at = %d, error = %v", lastSeen, err)
+	}
+	var journalEntries int
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM mirror_journal`).Scan(&journalEntries); err != nil || journalEntries != 2 {
+		t.Fatalf("offline mirror journal entries = %d, error = %v, want the initial row and offline update", journalEntries, err)
 	}
 }
 
@@ -497,6 +532,7 @@ func TestLocalCacheSyncIsAtomicAndRemoteWins(t *testing.T) {
 		}
 	}
 	remote.remote = true
+	remote.dialect = "libsql"
 	if _, err := remote.writeDB.ExecContext(context.Background(), `INSERT INTO srv_owners(id) VALUES('remote-owner')`); err != nil {
 		t.Fatal(err)
 	}
@@ -511,12 +547,7 @@ func TestLocalCacheSyncIsAtomicAndRemoteWins(t *testing.T) {
 	if err := cacheStore.EnsureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE citylist_cache_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
-		t.Fatal(err)
-	}
+	prepareCacheTestStore(t, cacheStore)
 	if _, err := cacheStore.writeDB.ExecContext(context.Background(), `INSERT INTO owners(id) VALUES('stale-owner')`); err != nil {
 		t.Fatal(err)
 	}
@@ -587,5 +618,14 @@ func TestLocalCacheSyncIsAtomicAndRemoteWins(t *testing.T) {
 	}
 	if ownerCount != 0 {
 		t.Fatalf("failed sync committed new cache rows: count = %d", ownerCount)
+	}
+	if err := cache.syncFull(context.Background(), remote); err == nil {
+		t.Fatal("expected failed per-table full sync after a remote table disappeared")
+	}
+	if err := cacheStore.readDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM owners WHERE id='second-owner'`).Scan(&ownerCount); err != nil {
+		t.Fatal(err)
+	}
+	if ownerCount != 1 {
+		t.Fatalf("full sync did not commit the completed owners table before a later table failed: count = %d", ownerCount)
 	}
 }

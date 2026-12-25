@@ -83,7 +83,7 @@ func (s *Server) handleBrowserReport(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed, rateErr := s.allowBrowserReport(r)
 	if rateErr != nil {
-		slog.Error("rate_limit.persistence_failed", "class", "reports")
+		slog.Error("rate_limit.persistence_failed", "class", "reports", "error", safeRateLimitError(rateErr))
 		s.respondError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"))
 		return
 	}

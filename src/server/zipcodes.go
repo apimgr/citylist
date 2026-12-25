@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/citylist/src/common/i18n"
+	"github.com/apimgr/citylist/src/zipcodes"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -20,7 +21,7 @@ func (s *Server) handleGetZipcode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record, ok := s.zipSvc.Lookup(zipCode)
-	if !ok {
+	if !ok || contentIDDenied(s.deniedContentIDs(r), "zipcode", zipCode) {
 		s.respondError(w, http.StatusNotFound, "NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "errors.not_found"))
 		return
 	}
@@ -54,7 +55,7 @@ func (s *Server) handleSearchZipcodes(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, http.StatusBadRequest, "INVALID_LIMIT", i18n.Translate(i18n.LangFromRequest(r), "search.limit_invalid"))
 		return
 	}
-	results := s.zipSvc.Search(q, r.URL.Query().Get("state"), limit)
+	results := filterZipcodesByContentPolicy(s.zipSvc.Search(q, r.URL.Query().Get("state"), limit), s.deniedContentIDs(r))
 	s.respondSuccess(w, results, len(results))
 }
 
@@ -79,6 +80,14 @@ func (s *Server) handleGetZipcodesByState(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rows, total := s.zipSvc.ByState(state, page, limit)
+	if denied := s.deniedContentIDs(r); len(denied) > 0 {
+		rows = filterZipcodesByContentPolicy(rows, denied)
+		allCount := total
+		for currentPage := 1; (currentPage-1)*1000 < allCount; currentPage++ {
+			allRows, _ := s.zipSvc.ByState(state, currentPage, 1000)
+			total -= countDeniedZipcodes(allRows, denied)
+		}
+	}
 	s.respondJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": rows, "count": len(rows), "total": total})
 }
 
@@ -100,7 +109,14 @@ func (s *Server) handleNearbyZipcodes(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, http.StatusBadRequest, "INVALID_PARAMETERS", i18n.Translate(i18n.LangFromRequest(r), "errors.bad_request"))
 		return
 	}
-	s.respondSuccess(w, results, len(results))
+	filtered := make([]zipcodes.NearbyRecord, 0, len(results))
+	denied := s.deniedContentIDs(r)
+	for _, result := range results {
+		if !contentIDDenied(denied, "zipcode", result.ZIP) {
+			filtered = append(filtered, result)
+		}
+	}
+	s.respondSuccess(w, filtered, len(filtered))
 }
 
 func parseBoundedInt(raw string, defaultValue, minValue, maxValue int) (int, error) {

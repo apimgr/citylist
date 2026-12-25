@@ -1,18 +1,30 @@
 package config
 
-import "os"
+import (
+	"log/slog"
+	"os"
+	"strings"
+)
 
-// ResolveI2PEnabled applies CLI, environment, explicit configuration, and
-// container-default precedence for the optional I2P eepsite.
-func ResolveI2PEnabled(cfg *Config, flagValue string, flagSet, inContainer bool) (bool, error) {
-	if flagSet {
-		return ParseBoolOrDefault("i2p.enabled flag", flagValue, false), nil
+// seedI2PEnabledFromEnvironment uses I2P_ENABLED only when the base config is
+// first created; future starts resolve the saved i2p.enabled setting.
+func seedI2PEnabledFromEnvironment(cfg *Config) {
+	value, set := os.LookupEnv("I2P_ENABLED")
+	if !set || strings.TrimSpace(value) == "" {
+		return
 	}
-	if value, set := os.LookupEnv("I2P_ENABLED"); set {
-		return ParseBoolOrDefault("I2P_ENABLED", value, inContainer), nil
+	enabled, err := ParseBool(value, false)
+	if err != nil {
+		slog.Warn("invalid init-only I2P_ENABLED value; using computed default", "setting", "I2P_ENABLED")
+		return
 	}
+	cfg.Server.I2P.Enabled = &enabled
+}
+
+// ResolveI2PEnabled applies explicit configuration and the container default.
+func ResolveI2PEnabled(cfg *Config, inContainer bool) bool {
 	if cfg != nil && cfg.Server.I2P.Enabled != nil {
-		return *cfg.Server.I2P.Enabled, nil
+		return *cfg.Server.I2P.Enabled
 	}
-	return inContainer, nil
+	return inContainer
 }

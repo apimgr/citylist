@@ -165,14 +165,16 @@
           "Query": "استعلامات للقراءة فقط لبيانات المدن والرموز البريدية المرجعية.",
           "City": "سجل مدينة من مجموعة البيانات العالمية المضمّنة.",
           "Zipcode": "سجل رمز بريدي أمريكي من مجموعة البيانات المضمّنة.",
-          "Coordinates": "خط العرض والطول الجغرافيان بالدرجات العشرية."
+          "Coordinates": "خط العرض والطول الجغرافيان بالدرجات العشرية.",
+          "generated": "نوع استجابة منظّم في واجهة Citylist العامة."
         },
         "queries": {
           "cities": "عرض المدن أو البحث عنها مع تصفية اختيارية حسب البلد.",
           "cityByID": "البحث عن مدينة باستخدام معرّف GeoNames.",
           "nearestCity": "العثور على أقرب مدينة إلى الإحداثيات الجغرافية.",
           "zipcode": "البحث عن رمز بريدي أمريكي.",
-          "zipcodes": "البحث عن الرموز البريدية الأمريكية حسب المدينة والولاية اختياريًا."
+          "zipcodes": "البحث عن الرموز البريدية الأمريكية حسب المدينة والولاية اختياريًا.",
+          "generated": "استعلام عام للقراءة فقط في الواجهة."
         },
         "arguments": {
           "search": "نص البحث عن سجلات المدن أو الرموز البريدية.",
@@ -195,7 +197,8 @@
           "zipcode_lat": "خط العرض بالدرجات العشرية.",
           "zipcode_lon": "خط الطول بالدرجات العشرية.",
           "coordinates_lat": "خط العرض بالدرجات العشرية.",
-          "coordinates_lon": "خط الطول بالدرجات العشرية."
+          "coordinates_lon": "خط الطول بالدرجات العشرية.",
+          "generated": "قيمة ضمن استجابة واجهة البرمجة."
         }
       }
     },
@@ -341,7 +344,6 @@
       "error_load_config": "تعذر تحميل الإعدادات: {error}",
       "error_configure_logging": "تعذر إعداد التسجيل: {error}",
       "error_configure_access_logging": "تعذر إعداد سجل الوصول: {error}",
-      "error_i2p_setting": "إعداد I2P غير صالح: {error}",
       "error_save_listener_config": "تعذر حفظ إعدادات المستمع عند التشغيل الأول: {error}",
       "startup_initial_token": "رمز المشغل الأولي (احفظ هذه القيمة): {token}",
       "error_print_initial_token": "تعذر عرض رمز المشغل الأولي",
@@ -372,7 +374,6 @@
       "startup_listening": "جارٍ بدء خادم citylist على {address}",
       "error_server": "خطأ في الخادم: {error}",
       "error_close_database": "تعذر إغلاق قاعدة البيانات: {error}",
-      "help": "{binary} {version} - Global city and US ZIP code lookup service\n\nالاستخدام:\n  {binary} [flags]\n\nالمعلومات:\n  -h, --help                             عرض المساعدة\n  -v, --version                          عرض الإصدار\n      --status                           عرض حالة الخادم وصحته\n\nتكامل shell:\n      --shell completions [SHELL]        طباعة إكمالات shell\n      --shell init [SHELL]               طباعة أمر تهيئة shell\n      --shell --help                     عرض مساعدة shell\n\nإعدادات الخادم:\n      --mode {production|development|debug}  وضع التطبيق\n      --config DIR                       دليل الإعدادات\n      --data DIR                         دليل البيانات\n      --cache DIR                        دليل الذاكرة المؤقتة\n      --log DIR                          دليل السجلات\n      --backup DIR                       دليل النسخ الاحتياطية\n      --pid FILE                         مسار ملف PID\n      --address ADDR                     عنوان الاستماع (default: [::])\n      --port PORT                        منفذ الاستماع (default: random 64000-64999, 80 in container)\n      --i2p[=BOOL]                       تفعيل أو تعطيل موقع I2P الاختياري\n      --baseurl PATH                     بادئة مسار URL (default: /)\n      --daemon                           التشغيل كخدمة خلفية\n      --debug                            تفعيل تسجيل التصحيح\n      --color {auto|yes|no}              إخراج الألوان (default: auto)\n      --lang CODE                        لغة الإخراج (default: auto)\n\nإدارة الخدمة:\n      --service CMD                      Service management (run --service --help for details)\n      --maintenance CMD                  عمليات الصيانة (run --maintenance --help for details)\n      --update [CMD]                     التحقق من التحديثات أو تثبيتها (run --update --help for details)\n\nRun '{binary} <flag> --help' (for example '{binary} --service --help') for command details.",
       "maintenance_help": "أوامر الصيانة:\n  --maintenance backup [file]\n  --maintenance restore <file>\n  --maintenance update [check|yes|branch {stable|beta|devel}]\n  --maintenance mode\n  --maintenance setup\n  --maintenance pgp {generate|rotate|publish|export|import|delete}\n  --maintenance token {list|revoke <prefix> [--yes]}\n  --maintenance secret rotate <name>\n  --maintenance data {export|delete} --owner <prefix>\n  --maintenance compliance report\n\nPGP key export, import, secret rotation, and token revocation require operator authorization and typed confirmation.\nToken revocation and data deletion accept --yes to skip the typed confirmation in scripts.",
       "service_help": "أوامر إدارة الخدمة:\n\nstart                                  - بدء الخدمة\nstop                                   - إيقاف الخدمة\nrestart                               - إعادة تشغيل الخدمة\nreload                                - إعادة تحميل الإعدادات دون إعادة التشغيل\n\n--install                             - تثبيت الخدمة وتفعيلها وبدؤها\n--disable                             - إيقاف الخدمة وتعطيلها (مع الاحتفاظ بالبيانات)\n--uninstall                           - إيقاف الخدمة وتعطيلها وإزالة كل شيء (مع الاحتفاظ بالبرنامج)\n\nالحالة الحالية:",
       "service_status_unavailable": "الحالة غير متاحة: {error}",

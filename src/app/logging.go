@@ -32,6 +32,7 @@ type configuredLogs struct {
 	files     map[string]*logDestination
 	level     slog.Level
 	auditHash string
+	syslog    *remoteSyslogSink
 }
 
 var activeLogs struct {
@@ -47,7 +48,7 @@ type logDestination struct {
 	compress                   bool
 }
 
-func configureLogs(dir, mode string, cfg config.LogsConfig) error {
+func configureLogs(dir, mode string, cfg config.LogsConfig, configDirectories ...string) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
@@ -85,6 +86,16 @@ func configureLogs(dir, mode string, cfg config.LogsConfig) error {
 			l.close()
 			return err
 		}
+	}
+	configDir := ""
+	if len(configDirectories) > 0 {
+		configDir = configDirectories[0]
+	}
+	sink, sinkErr := newRemoteSyslogSink(cfg.Syslog, configDir)
+	if sinkErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "ERROR remote syslog disabled: %v\n", sinkErr)
+	} else {
+		l.syslog = sink
 	}
 	slog.SetDefault(slog.New(&configuredLogHandler{logs: l}))
 	activeLogs.Lock()
@@ -125,11 +136,16 @@ func (slogWriter) Write(p []byte) (int, error) {
 
 func (l *configuredLogs) close() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	sink := l.syslog
+	l.syslog = nil
 	for _, f := range l.files {
 		_ = f.file.Close()
 	}
 	l.files = make(map[string]*logDestination)
+	l.mu.Unlock()
+	if sink != nil {
+		sink.close()
+	}
 }
 
 func (l *configuredLogs) kind(name string) config.LogKindConfig {
@@ -228,7 +244,10 @@ func (l *configuredLogs) open(kind string) (*logDestination, error) {
 		_ = f.Close()
 		return nil, errors.New("custom log format requires server.logs.defaults.custom")
 	}
-	compress := kind == "audit" && l.settings.Audit.Compress
+	compress := l.settings.Compress
+	if kind == "audit" && l.settings.Audit.Compress != nil {
+		compress = *l.settings.Audit.Compress
+	}
 	info, statErr := f.Stat()
 	if statErr != nil {
 		_ = f.Close()
@@ -311,6 +330,9 @@ func (h *configuredLogHandler) Handle(_ context.Context, r slog.Record) error {
 				return err
 			}
 		}
+	}
+	if h.logs.syslog != nil {
+		h.logs.syslog.enqueue(data, kind)
 	}
 	_, err = os.Stderr.Write(b)
 	return err

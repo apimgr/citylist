@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -44,6 +46,7 @@ import (
 	sslmanager "github.com/apimgr/citylist/src/ssl"
 	swaggertheme "github.com/apimgr/citylist/src/swagger"
 	"github.com/apimgr/citylist/src/zipcodes"
+	"github.com/redis/go-redis/v9"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	graphqlgophers "github.com/graph-gophers/graphql-go"
@@ -88,6 +91,14 @@ type Server struct {
 	citySvc                 *cities.Service
 	zipSvc                  *zipcodes.Service
 	store                   *database.Store
+	rateLimitRedis          *redis.Client
+	rateLimitCacheLog       sync.Once
+	rateLimitDatabaseLog    sync.Once
+	rateLimitFallbackSecret [32]byte
+	rateLimitLocalMu        sync.Mutex
+	rateLimitLocal          map[string]localRateWindow
+	apiCacheMu              sync.Mutex
+	apiCache                map[string]apiResponseCacheEntry
 	scheduler               *scheduler.Scheduler
 	configWatcher           *config.ConfigWatcher
 	cfg                     *config.Config
@@ -111,6 +122,7 @@ type Server struct {
 	baseURL                 string
 	graphQL                 *graphqlgophers.Schema
 	graphQLByLanguage       map[string]*graphqlgophers.Schema
+	apiRoutes               []Route
 	torManager              *tor.Manager
 	i2pManager              *i2p.Manager
 	torStartupFailed        bool
@@ -124,6 +136,13 @@ type Server struct {
 	requestHoursMu          sync.Mutex
 	requestHours            [24]requestHour
 	trustedPrefixes         []netip.Prefix
+	allowlistPrefixes       []netip.Prefix
+	blockedPrefixes         []netip.Prefix
+	urlLearnedMu             sync.RWMutex
+	urlSamples               map[string][]time.Time
+	urlLearnedOrigins        map[string]string
+	geoIPPolicy              *geoIPPolicy
+	geoIPLog                 sync.Once
 	trustedProxyMu          sync.RWMutex
 	trustedProxyRefreshMu   sync.Mutex
 	trustedProxyLastRefresh time.Time
@@ -132,6 +151,12 @@ type Server struct {
 type requestHour struct {
 	hour  int64
 	count uint64
+}
+
+type localRateWindow struct {
+	start    int64
+	count    int64
+	previous int64
 }
 
 type maintenanceState struct {
@@ -310,9 +335,14 @@ type HealthBuild struct {
 }
 
 type HealthFeatures struct {
-	Tor   HealthTorFeature `json:"tor"`
-	I2P   HealthI2PFeature `json:"i2p"`
-	GeoIP bool             `json:"geoip"`
+	Tor      HealthTorFeature        `json:"tor"`
+	I2P      HealthI2PFeature        `json:"i2p"`
+	GeoIP    string                  `json:"geoip"`
+	Database *HealthDatabaseFeature  `json:"database,omitempty"`
+}
+
+type HealthDatabaseFeature struct {
+	Fallback bool `json:"fallback"`
 }
 
 type HealthTorFeature struct {
@@ -452,6 +482,11 @@ func NewWithZipcodes(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 
 // NewWithDatabase creates a server with its persistent application store.
 func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *config.Config, address, port, version, buildDate, commit string, store *database.Store) *Server {
+	if store != nil {
+		if err := store.StartRateCounterFlush(context.Background()); err != nil {
+			slog.Error("database.rate_counter_restore_failed", "error", err)
+		}
+	}
 	metrics.Init(cfg.Server.Metrics.DurationBuckets, cfg.Server.Metrics.SizeBuckets)
 	metrics.SetBuildInfo(version, commit, buildDate)
 	metrics.DefaultLogStore.SetLimits(cfg.Server.Metrics.Loki.MaxEntries, parseMetricsAge(cfg.Server.Metrics.Loki.MaxAge))
@@ -471,16 +506,13 @@ func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 			metrics.DefaultLogStore.RegisterSecret(secret)
 		}
 	}
-	graphQLByLanguage := make(map[string]*graphqlgophers.Schema, len(i18n.LanguageCodes()))
-	for _, lang := range i18n.LanguageCodes() {
-		graphQLByLanguage[lang] = graphql.NewSchemaForLanguage(lang, citySvc, zipSvc)
-	}
 	s := &Server{
 		router:            chi.NewRouter(),
 		permissionsPolicy: buildPermissionsPolicy(map[string]bool{"uses_geolocation": true}),
 		citySvc:           citySvc,
 		zipSvc:            zipSvc,
 		store:             store,
+		rateLimitRedis:    newRateLimitRedis(cfg.Server.Cache),
 		cfg:               cfg,
 		address:           address,
 		port:              port,
@@ -489,10 +521,13 @@ func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 		commit:            commit,
 		baseURL:           "/",
 		startedAt:         time.Now(),
-		graphQL:           graphQLByLanguage["en"],
-		graphQLByLanguage: graphQLByLanguage,
 		trustedPrefixes:   parseTrustedProxyPrefixes(cfg.Server.TrustedProxies.Additional),
+		allowlistPrefixes: parseConfiguredIPEntries(cfg.Server.Security.Allowlist),
+		blockedPrefixes:   parseConfiguredIPEntries(cfg.Server.Security.BlockedIPs),
 		metricsCollector:  metrics.NewSystemCollector("", cfg.Server.Metrics.IncludeSystem, cfg.Server.Metrics.IncludeRuntime),
+	}
+	if _, err := rand.Read(s.rateLimitFallbackSecret[:]); err != nil {
+		slog.Error("rate_limit.fallback_secret_unavailable", "error_type", fmt.Sprintf("%T", err))
 	}
 	s.metricsCollector.SetAdditionalCollector(s.collectApplicationMetrics)
 	metrics.CitiesTotal.Set(float64(citySvc.Count()))
@@ -502,6 +537,11 @@ func NewWithDatabase(citySvc *cities.Service, zipSvc *zipcodes.Service, cfg *con
 	s.collectApplicationMetrics()
 	s.refreshTrustedProxies(true)
 	s.setupRoutes()
+	s.graphQLByLanguage = make(map[string]*graphqlgophers.Schema, len(i18n.LanguageCodes()))
+	for _, lang := range i18n.LanguageCodes() {
+		s.graphQLByLanguage[lang] = graphql.NewSchemaForLanguageWithExecutor(lang, citySvc, zipSvc, s)
+	}
+	s.graphQL = s.graphQLByLanguage["en"]
 	return s
 }
 
@@ -555,8 +595,66 @@ func (s *Server) Router() http.Handler {
 			r = clone
 		}
 		s.applyRobotsHeader(w, r)
-		s.router.ServeHTTP(w, r)
+		if r.Method != http.MethodHead {
+			s.router.ServeHTTP(w, r)
+			return
+		}
+		ctx := context.WithValue(r.Context(), headRequestContextKey{}, true)
+		clone := r.Clone(ctx)
+		clone.Method = http.MethodGet
+		writer := &headResponseWriter{ResponseWriter: w}
+		s.router.ServeHTTP(writer, clone)
+		writer.finish()
 	}), s.cfg.Web.Headers.ClearSiteData.ExecutionContexts)
+}
+
+type headRequestContextKey struct{}
+
+func isHeadRequest(r *http.Request) bool {
+	isHead, _ := r.Context().Value(headRequestContextKey{}).(bool)
+	return isHead
+}
+
+type headResponseWriter struct {
+	http.ResponseWriter
+	status int
+	prefix []byte
+}
+
+func (w *headResponseWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *headResponseWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if len(w.prefix) < 512 {
+		remaining := 512 - len(w.prefix)
+		if remaining > len(body) {
+			remaining = len(body)
+		}
+		w.prefix = append(w.prefix, body[:remaining]...)
+	}
+	return len(body), nil
+}
+
+func (w *headResponseWriter) finish() {
+	status := w.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	header := w.Header()
+	header.Del("Set-Cookie")
+	if len(w.prefix) > 0 {
+		contentType := header.Get("Content-Type")
+		if contentType == "" || strings.HasPrefix(contentType, "text/plain") {
+			header.Set("Content-Type", http.DetectContentType(w.prefix))
+		}
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 type panicResponseWriter struct {
@@ -660,6 +758,8 @@ func (s *Server) ApplyConfig(next *config.Config, restartRequired []string, base
 	s.baseURL = cleanBaseURL
 	s.router = chi.NewRouter()
 	s.trustedPrefixes = parseTrustedProxyPrefixes(candidate.Server.TrustedProxies.Additional)
+	s.allowlistPrefixes = parseConfiguredIPEntries(candidate.Server.Security.Allowlist)
+	s.blockedPrefixes = parseConfiguredIPEntries(candidate.Server.Security.BlockedIPs)
 	s.metricsCollector = metrics.NewSystemCollector(s.dataDir, candidate.Server.Metrics.IncludeSystem, candidate.Server.Metrics.IncludeRuntime)
 	s.metricsCollector.SetAdditionalCollector(s.collectApplicationMetrics)
 	metrics.DefaultLogStore.SetLimits(candidate.Server.Metrics.Loki.MaxEntries, parseMetricsAge(candidate.Server.Metrics.Loki.MaxAge))
@@ -711,6 +811,7 @@ func (s *Server) SetConfigWatcher(watcher *config.ConfigWatcher) {
 // SetDataDir configures the disk path sampled by the system metrics collector.
 func (s *Server) SetDataDir(dataDir string) {
 	s.dataDir = strings.TrimSpace(dataDir)
+	s.geoIPPolicy = newGeoIPPolicy(s.dataDir)
 	s.metricsCollector = metrics.NewSystemCollector(s.dataDir, s.cfg.Server.Metrics.IncludeSystem, s.cfg.Server.Metrics.IncludeRuntime)
 	s.metricsCollector.SetAdditionalCollector(s.collectApplicationMetrics)
 	s.refreshCLIBinaryVersions()
@@ -755,6 +856,8 @@ func (s *Server) RunListener(ctx context.Context, addr string, listener net.List
 
 // RunListeners serves on the configured address and any sockets bound before privilege drop.
 func (s *Server) RunListeners(ctx context.Context, addr string, listeners []net.Listener) error {
+	defer s.closeRateLimitRedis()
+	defer s.geoIPPolicy.close()
 	if s.cfg.Server.Metrics.Enabled {
 		s.metricsCollector.Start()
 		defer s.metricsCollector.Stop()
@@ -891,6 +994,7 @@ func tlsConfigured(configuredPorts string, sslEnabled bool) bool {
 }
 
 func (s *Server) setupRoutes() {
+	s.apiRoutes = nil
 	r := s.router
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -920,6 +1024,8 @@ func (s *Server) setupRoutes() {
 	// Middleware
 
 	r.Use(s.realIPMiddleware)
+	r.Use(s.urlDetectionMiddleware)
+	r.Use(s.configuredIPPolicyMiddleware)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if circuitID, ok := r.Context().Value(torCircuitRateIdentityKey{}).(string); ok && circuitID != "" {
@@ -934,6 +1040,9 @@ func (s *Server) setupRoutes() {
 	r.Use(s.contentNegotiationMiddleware)
 	r.Use(middleware.Timeout(60 * time.Second))
 	r.Use(s.rateLimitMiddleware)
+	r.Use(s.geoIPMiddleware)
+	r.Use(s.compressionMiddleware)
+	r.Use(s.apiResponseCacheMiddleware)
 	r.Use(s.corsMiddleware)
 	r.Use(s.securityHeadersMiddleware)
 	r.Use(s.languageQueryCookieMiddleware)
@@ -1003,12 +1112,12 @@ func (s *Server) setupRoutes() {
 	r.Head("/locales/{lang}.json", s.handleLocale)
 
 	// Health check endpoints
-	r.Get("/api/autodiscover", s.handleAutoDiscover)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: "/api/autodiscover", OperationID: "getApiAutodiscover", Summary: "Client and server discovery", Handler: s.handleAutoDiscover, GraphQL: "apiAutodiscover", ResponseModel: "AutoDiscover", BareResponse: true})
 	if s.cfg.Server.Healthz.Root.Enabled {
 		r.Get("/healthz", s.handleHealthz)
 	}
-	r.Get(apiPrefix+"/server/healthz", s.handleHealthz)
-	r.Get("/api/healthz", s.handleHealthz)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/healthz", Handler: s.handleHealthz, GraphQL: "health", ResponseModel: "Health", BareResponse: true})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: "/api/healthz", Handler: s.handleHealthz, Auth: "alias"})
 
 	// Web routes
 	r.Get("/", s.handleHome)
@@ -1044,33 +1153,33 @@ func (s *Server) setupRoutes() {
 	r.Post("/server/preferences/tokens/{id}/rotate", s.handleOwnerTokenLinkedAction)
 	r.Post("/server/preferences/tokens/{id}/update", s.handleOwnerTokenLinkedAction)
 	r.Post("/server/preferences/tokens/{id}/revoke", s.handleOwnerTokenLinkedAction)
-	r.Get(apiPrefix+"/homepage", s.handleHomepageAPI)
-	r.Get(apiPrefix+"/server/about", s.apiPage(s.handleAboutPage))
-	r.Get(apiPrefix+"/server/help", s.apiPage(s.handleHelpPage))
-	r.Get(apiPrefix+"/server/help/mcp", s.apiPage(s.handleMCPHelp))
-	r.Get(apiPrefix+"/server/contact", s.handleContactAPI)
-	r.Post(apiPrefix+"/server/contact", s.handleContactAPI)
-	r.Post(apiPrefix+"/server/reports/{name}", s.handleBrowserReport)
-	r.Get(apiPrefix+"/server/security", s.apiPage(s.handleSecurityPage))
-	r.Get(apiPrefix+"/server/security/policy", s.apiPage(s.handleSecurityPolicy))
-	r.Get(apiPrefix+"/server/security/thanks", s.apiPage(s.handleSecurityThanks))
-	r.Get(apiPrefix+"/server/privacy", s.apiPage(s.handlePrivacyPage))
-	r.Get(apiPrefix+"/server/terms", s.apiPage(s.handleTermsPage))
-	r.Get(apiPrefix+"/server/preferences", s.handlePreferencesAPI)
-	r.Post(apiPrefix+"/server/preferences", s.handlePreferencesAPI)
-	r.Get(apiPrefix+"/server/preferences/tokens", s.handleOwnerTokensAPI)
-	r.Post(apiPrefix+"/server/preferences/tokens", s.handleOwnerTokensAPI)
-	r.Post(apiPrefix+"/server/preferences/tokens/primary", s.handleOwnerTokenIssueAPI)
-	r.Post(apiPrefix+"/server/preferences/tokens/primary/reveal", s.handleOwnerTokenPrimaryAction)
-	r.Post(apiPrefix+"/server/preferences/tokens/primary/rotate", s.handleOwnerTokenPrimaryAction)
-	r.Delete(apiPrefix+"/server/preferences/tokens/primary", s.handleOwnerTokenRevokePrimary)
-	r.Post(apiPrefix+"/server/preferences/tokens/{id}/reveal", s.handleOwnerTokenLinkedAction)
-	r.Post(apiPrefix+"/server/preferences/tokens/{id}/rotate", s.handleOwnerTokenLinkedAction)
-	r.Patch(apiPrefix+"/server/preferences/tokens/{id}", s.handleOwnerTokenLinkedAction)
-	r.Delete(apiPrefix+"/server/preferences/tokens/{id}", s.handleOwnerTokenLinkedAction)
-	r.Get(apiPrefix+"/server/dpo", s.apiPage(s.handleDPOPage))
-	r.Get(apiPrefix+"/server/preferences/sync", s.handlePreferencesSyncAPI)
-	r.Get(apiPrefix+"/server/preferences/sync/import", s.handlePreferencesImportAPI)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/homepage", Handler: s.handleHomepageAPI, GraphQL: "homepage", ResponseModel: "Homepage"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/about", Handler: s.apiPage(s.handleAboutPage), GraphQL: "serverAbout", ResponseModel: "PageDocument", BareResponse: true})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/help", Handler: s.apiPage(s.handleHelpPage), GraphQL: "serverHelp", ResponseModel: "HelpDocument", BareResponse: true})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/help/mcp", Handler: s.apiPage(s.handleMCPHelp), GraphQL: "serverHelpMcp", ResponseModel: "PageDocument", BareResponse: true})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/contact", Handler: s.handleContactAPI, Auth: "stateful"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/contact", Handler: s.handleContactAPI})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/reports/{name}", Handler: s.handleBrowserReport})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/security", Handler: s.apiPage(s.handleSecurityPage), Auth: "stateful"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/security/policy", Handler: s.apiPage(s.handleSecurityPolicy), GraphQL: "serverSecurityPolicy", ResponseModel: "SecurityPolicy"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/security/thanks", Handler: s.apiPage(s.handleSecurityThanks), GraphQL: "serverSecurityThanks", ResponseModel: "SecurityThanks"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/privacy", Handler: s.apiPage(s.handlePrivacyPage), Auth: "personalized"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/terms", Handler: s.apiPage(s.handleTermsPage), GraphQL: "serverTerms", ResponseModel: "PageDocument", BareResponse: true})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/preferences", Handler: s.handlePreferencesAPI, Auth: "personalized"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences", Handler: s.handlePreferencesAPI})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/preferences/tokens", Handler: s.handleOwnerTokensAPI, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences/tokens", Handler: s.handleOwnerTokensAPI})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences/tokens/primary", Handler: s.handleOwnerTokenIssueAPI})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences/tokens/primary/reveal", Handler: s.handleOwnerTokenPrimaryAction, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences/tokens/primary/rotate", Handler: s.handleOwnerTokenPrimaryAction, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodDelete, Path: apiPrefix + "/server/preferences/tokens/primary", Handler: s.handleOwnerTokenRevokePrimary, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences/tokens/{id}/reveal", Handler: s.handleOwnerTokenLinkedAction, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/preferences/tokens/{id}/rotate", Handler: s.handleOwnerTokenLinkedAction, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodPatch, Path: apiPrefix + "/server/preferences/tokens/{id}", Handler: s.handleOwnerTokenLinkedAction, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodDelete, Path: apiPrefix + "/server/preferences/tokens/{id}", Handler: s.handleOwnerTokenLinkedAction, Auth: "owner"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/dpo", Handler: s.apiPage(s.handleDPOPage), GraphQL: "serverDpo", ResponseModel: "DPO"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/preferences/sync", Handler: s.handlePreferencesSyncAPI, Auth: "personalized"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/preferences/sync/import", Handler: s.handlePreferencesImportAPI, Auth: "cookie-write"})
 	r.Post("/server/preferences", s.handlePreferencesUpdate)
 	r.Post("/server/consent", s.handleConsentPost)
 	r.Post("/server/ccpa", s.handleCCPAPost)
@@ -1104,46 +1213,46 @@ func (s *Server) setupRoutes() {
 
 	// OpenAPI/Swagger
 	r.Get("/server/docs/swagger", s.handleOpenAPI)
-	r.Get(apiPrefix+"/server/swagger", s.handleOpenAPISpec)
-	r.Get("/api/swagger", s.handleOpenAPISpec)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/swagger", Handler: s.handleOpenAPISpec, Auth: "document"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: "/api/swagger", Handler: s.handleOpenAPISpec, Auth: "document"})
 	r.Get("/server/docs/graphql", s.handleGraphQLDocs)
-	r.Get(apiPrefix+"/server/graphql", s.handleGraphQL)
-	r.Post(apiPrefix+"/server/graphql", s.handleGraphQL)
-	r.Get("/api/graphql", s.handleGraphQL)
-	r.Post("/api/graphql", s.handleGraphQL)
-	r.Post(apiPrefix+"/server/mcp", s.handleMCP)
-	r.Post("/api/mcp", s.handleMCP)
-	r.Post("/mcp", s.handleMCP)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/graphql", Handler: s.handleGraphQL, Auth: "transport"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/graphql", Handler: s.handleGraphQL, Auth: "transport"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: "/api/graphql", Handler: s.handleGraphQL, Auth: "transport"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: "/api/graphql", Handler: s.handleGraphQL, Auth: "transport"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/server/mcp", Handler: s.handleMCP, Auth: "bearer"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: "/api/mcp", Handler: s.handleMCP, Auth: "bearer"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: "/mcp", Handler: s.handleMCP, Auth: "bearer"})
 
 	// API routes
-	r.Get(apiPrefix+"/server/auth/check", s.handleAuthCheck)
-	r.Get(apiPrefix+"/cli/binaries/{filename}", s.handleCLIBinaryDownload)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/server/auth/check", Handler: s.handleAuthCheck, Auth: "bearer"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cli/binaries/{filename}", Handler: s.handleCLIBinaryDownload, Auth: "optional"})
 
 	// Cities
-	r.Get(apiPrefix+"/cities", s.handleGetCities)
-	r.Get(apiPrefix+"/cities/search", s.handleSearchCities)
-	r.Get(apiPrefix+"/cities/{id}", s.handleGetCityByID)
-	r.Get(apiPrefix+"/cities/country/{code}", s.handleGetCitiesByCountry)
-	r.Get(apiPrefix+"/cities/coordinates", s.handleFindNearestGET)
-	r.Post(apiPrefix+"/cities/coordinates", s.handleFindNearestPOST)
-	r.Get(apiPrefix+"/cities/nearby", s.handleFindNearby)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cities", Handler: s.handleGetCities, GraphQL: "cities", ResponseModel: "CityPage"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cities/search", Handler: s.handleSearchCities, OperationID: "getSearchCities", GraphQL: "searchCities", ResponseModel: "CityList"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cities/{id}", Handler: s.handleGetCityByID, OperationID: "getCity", GraphQL: "city", ResponseModel: "City"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cities/country/{code}", Handler: s.handleGetCitiesByCountry, OperationID: "getCitiesByCountry", GraphQL: "citiesByCountry", ResponseModel: "CityList"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cities/coordinates", Handler: s.handleFindNearestGET, OperationID: "getNearestCity", GraphQL: "nearestCity", ResponseModel: "NearestCity"})
+	s.registerRoute(r, Route{Method: http.MethodPost, Path: apiPrefix + "/cities/coordinates", Handler: s.handleFindNearestPOST})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/cities/nearby", Handler: s.handleFindNearby, OperationID: "getNearbyCities", GraphQL: "nearbyCities", ResponseModel: "NearbyCityList"})
 
 	// US postal codes
-	r.Get(apiPrefix+"/zipcodes/{zip}", s.handleGetZipcode)
-	r.Get(apiPrefix+"/zipcodes/search", s.handleSearchZipcodes)
-	r.Get(apiPrefix+"/zipcodes/state/{state}", s.handleGetZipcodesByState)
-	r.Get(apiPrefix+"/zipcodes/nearby", s.handleNearbyZipcodes)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/zipcodes/{zip}", Handler: s.handleGetZipcode, OperationID: "getZipcode", GraphQL: "zipcode", ResponseModel: "Zipcode"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/zipcodes/search", Handler: s.handleSearchZipcodes, OperationID: "getSearchZipcodes", GraphQL: "searchZipcodes", ResponseModel: "ZipcodeList"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/zipcodes/state/{state}", Handler: s.handleGetZipcodesByState, OperationID: "getZipcodesByState", GraphQL: "zipcodesByState", ResponseModel: "ZipcodePage"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/zipcodes/nearby", Handler: s.handleNearbyZipcodes, OperationID: "getNearbyZipcodes", GraphQL: "nearbyZipcodes", ResponseModel: "NearbyZipcodeList"})
 
 	// Stats
-	r.Get(apiPrefix+"/stats", s.handleStats)
-	r.Get(apiPrefix+"/stats.txt", s.handleStatsTxt)
-	r.Get(apiPrefix+"/count", s.handleCount)
-	r.Get(apiPrefix+"/count.txt", s.handleCountTxt)
-	r.Get(apiPrefix, s.handleAPIInfo)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/stats", Handler: s.handleStats, GraphQL: "stats", ResponseModel: "Stats"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/stats.txt", Handler: s.handleStatsTxt, Auth: "representation"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/count", Handler: s.handleCount, GraphQL: "count", ResponseModel: "Count"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/count.txt", Handler: s.handleCountTxt, Auth: "representation"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix, OperationID: "getAPI", Summary: "API discovery", Handler: s.handleAPIInfo, GraphQL: "api", ResponseModel: "APIInfo"})
 
 	// Versioned convenience endpoints
-	r.Get(apiPrefix+"/random", s.handleRandomCity)
-	r.Get(apiPrefix+"/random.txt", s.handleRandomCityTxt)
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/random", Handler: s.handleRandomCity, GraphQL: "random", ResponseModel: "City"})
+	s.registerRoute(r, Route{Method: http.MethodGet, Path: apiPrefix + "/random.txt", Handler: s.handleRandomCityTxt, Auth: "representation"})
 }
 
 func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
@@ -1152,15 +1261,24 @@ func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
 		wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(wrapped, r)
 		status := wrapped.Status()
-		if r.Method == http.MethodGet && status >= http.StatusOK && status < http.StatusMultipleChoices && s.successfulHealthRequest(r.URL.Path) {
+		loggedRequest := r
+		if isHeadRequest(r) {
+			loggedRequest = r.Clone(r.Context())
+			loggedRequest.Method = http.MethodHead
+		}
+		bytesWritten := wrapped.BytesWritten()
+		if isHeadRequest(r) {
+			bytesWritten = 0
+		}
+		if !isHeadRequest(r) && r.Method == http.MethodGet && status >= http.StatusOK && status < http.StatusMultipleChoices && s.successfulHealthRequest(r.URL.Path) {
 			return
 		}
-		writeAccessLog(r, status, wrapped.BytesWritten(), time.Since(started))
+		writeAccessLog(loggedRequest, status, bytesWritten, time.Since(started))
 		if s.successfulHealthRequest(r.URL.Path) && status >= http.StatusMultipleChoices {
-			slog.Error("http.request", "method", r.Method, "path", r.URL.EscapedPath(), "status", status, "bytes", wrapped.BytesWritten(), "duration", time.Since(started))
+			slog.Error("http.request", "method", loggedRequest.Method, "path", r.URL.EscapedPath(), "status", status, "bytes", bytesWritten, "duration", time.Since(started))
 			return
 		}
-		slog.Info("http.request", "method", r.Method, "path", r.URL.EscapedPath(), "status", status, "bytes", wrapped.BytesWritten(), "duration", time.Since(started))
+		slog.Info("http.request", "method", loggedRequest.Method, "path", r.URL.EscapedPath(), "status", status, "bytes", bytesWritten, "duration", time.Since(started))
 	})
 }
 
@@ -1254,6 +1372,10 @@ func validAPIVersion(version string) bool {
 
 func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if allowlisted, _ := r.Context().Value(allowlistedClientKey{}).(bool); allowlisted {
+			next.ServeHTTP(w, r)
+			return
+		}
 		now := time.Now()
 		class, classRule := requestRateRule(r, s.cfg.Server.RateLimit)
 		globalLimit := s.cfg.Server.RateLimit.GlobalBurst
@@ -1267,7 +1389,12 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 			classOK, classErr = s.allowWeightedRequest(r.Context(), identity, class, time.Duration(classRule.Window)*time.Second, classRule.Requests, now)
 		}
 		if globalErr != nil || classErr != nil {
-			slog.Error("rate_limit.persistence_failed", "class", class)
+			if globalErr != nil {
+				slog.Error("rate_limit.persistence_failed", "class", "global", "error", safeRateLimitError(globalErr))
+			}
+			if classErr != nil {
+				slog.Error("rate_limit.persistence_failed", "class", class, "error", safeRateLimitError(classErr))
+			}
 			w.Header().Set("Retry-After", "60")
 			s.respondError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", i18n.Translate(i18n.LangFromRequest(r), "errors.server_error"))
 			return
@@ -1350,12 +1477,37 @@ func overlayRateIdentity(host string) string {
 func (s *Server) allowWeightedRequest(ctx context.Context, identity, class string, window time.Duration, limit int, now time.Time) (bool, error) {
 	secret, err := s.installationSecret(ctx)
 	if err != nil {
-		return false, err
+		secret = s.rateLimitFallbackSecret[:]
+		s.rateLimitDatabaseLog.Do(func() {
+			slog.Error("rate_limit.secret_unavailable", "backend", "process_memory", "error", safeRateLimitError(err))
+		})
 	}
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(identity + "\x00" + class))
 	key := hex.EncodeToString(mac.Sum(nil))
-	return s.store.AllowWeightedRate(ctx, key, now, window, limit)
+	if s.rateLimitRedis != nil {
+		allowed, cacheErr := s.allowRedisWeightedRate(ctx, key, now, window, limit)
+		if cacheErr == nil {
+			return allowed, nil
+		}
+		s.rateLimitCacheLog.Do(func() {
+			slog.Error("rate_limit.cache_unavailable", "backend", "database_fallback", "error", safeRateLimitError(cacheErr))
+		})
+	}
+	var allowed bool
+	var storeErr error
+	if s.store == nil {
+		storeErr = errors.New("application database is unavailable")
+	} else {
+		allowed, storeErr = s.store.AllowWeightedRate(ctx, key, now, window, limit)
+	}
+	if storeErr == nil {
+		return allowed, nil
+	}
+	s.rateLimitDatabaseLog.Do(func() {
+		slog.Error("rate_limit.database_unavailable", "backend", "process_memory", "error", safeRateLimitError(storeErr))
+	})
+	return s.allowLocalWeightedRate(key, now, window, limit)
 }
 
 func requestRateRule(r *http.Request, limits config.RateLimitConfig) (string, config.RateLimitRule) {
@@ -1408,6 +1560,10 @@ func isTrustedPeer(addr string) bool {
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions && len(corsRouteMethods(s.router, r.URL.Path)) == 0 {
+			http.NotFound(w, r)
+			return
+		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		origins, wildcard, disabled := s.corsAllowedOrigins(r)
 		originMatched := false
@@ -1437,7 +1593,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodOptions {
 			if !disabled && originMatched {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", strings.Join(corsRouteMethods(s.router, r.URL.Path), ", "))
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, X-Requested-With, Authorization, X-CSRF-Token, X-XSRF-Token, MCP-Protocol-Version, Mcp-Method, Mcp-Name")
 				maxAge := s.cfg.Server.CORS.MaxAge
 				if maxAge <= 0 {
@@ -1450,6 +1606,23 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func corsRouteMethods(router *chi.Mux, requestPath string) []string {
+	methods := make([]string, 0, 7)
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if !router.Match(chi.NewRouteContext(), method, requestPath) {
+			continue
+		}
+		methods = append(methods, method)
+		if method == http.MethodGet {
+			methods = append(methods, http.MethodHead)
+		}
+	}
+	if len(methods) > 0 {
+		methods = append(methods, http.MethodOptions)
+	}
+	return methods
 }
 
 func (s *Server) corsAllowedOrigins(r *http.Request) ([]string, bool, bool) {
@@ -1489,20 +1662,6 @@ func (s *Server) corsAllowedOrigins(r *http.Request) ([]string, bool, bool) {
 }
 
 func (s *Server) proxyLearnedOrigin(r *http.Request) string {
-	peer, ok := normalizeAddress(originalPeer(r))
-	if !ok || !trustedAddress(peer, s.trustedProxySnapshot()) {
-		return ""
-	}
-	forwardedHost := false
-	for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
-		if strings.TrimSpace(firstHeaderValue(r.Header.Values(header))) != "" {
-			forwardedHost = true
-			break
-		}
-	}
-	if !forwardedHost {
-		return ""
-	}
 	resolved, err := url.Parse(s.BuildURL(r, "/"))
 	if err != nil {
 		return ""
@@ -1511,7 +1670,14 @@ func (s *Server) proxyLearnedOrigin(r *http.Request) string {
 	if !ok {
 		return ""
 	}
-	return origin
+	host := strings.ToLower(resolved.Hostname())
+	s.urlLearnedMu.RLock()
+	learned := s.urlLearnedOrigins[host] == origin
+	s.urlLearnedMu.RUnlock()
+	if learned {
+		return origin
+	}
+	return ""
 }
 
 func parseCORSOrigin(origin string) (string, bool) {
@@ -1633,6 +1799,14 @@ func (s *Server) respondSuccess(w http.ResponseWriter, data interface{}, count i
 }
 
 func (s *Server) respondError(w http.ResponseWriter, status int, code, message string) {
+	details := any(nil)
+	if status >= http.StatusInternalServerError && s.store != nil && s.store.DatabaseSyncing() {
+		status = http.StatusServiceUnavailable
+		code = "MAINTENANCE"
+		message = "Database synchronization is in progress. Retry shortly."
+		details = map[string]string{"reason": "database_sync"}
+		w.Header().Set("Retry-After", "5")
+	}
 	if strings.TrimSpace(message) == "" {
 		if key := errorTranslationKey(status); key != "" {
 			message = i18n.Translate(w.Header().Get("Content-Language"), key)
@@ -1646,6 +1820,7 @@ func (s *Server) respondError(w http.ResponseWriter, status int, code, message s
 		Success: false,
 		Error:   canonicalAPIErrorCode(status, code),
 		Message: message,
+		Details: details,
 	})
 }
 
@@ -1745,11 +1920,18 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		Build: HealthBuild{Commit: s.commit, Date: s.buildDate}, Uptime: compactUptime(time.Since(s.startedAt)),
 		Mode: mode.Get().String(), Timestamp: now,
 		Features: HealthFeatures{
-			GeoIP: s.cfg.Server.GeoIP.Enabled,
+			GeoIP: "active",
 			Tor:   HealthTorFeature{Enabled: false, Running: false, State: "disabled", Status: "disabled", Hostname: ""},
 			I2P:   HealthI2PFeature{Enabled: false, Running: false, Status: "disabled", State: "disabled", Provider: "none", Hostname: ""},
 		}, Checks: checks,
 		Stats: HealthStats{RequestsTotal: s.requestTotal.Load(), Requests24h: s.requestsLast24Hours(time.Now()), ActiveConnections: s.requestActive.Load()},
+	}
+	if s.store != nil && s.store.HasLocalCache() {
+		response.Features.Database = &HealthDatabaseFeature{Fallback: s.store.UsingOfflineCache()}
+	}
+	if response.Features.Database != nil && response.Features.Database.Fallback {
+		response.Checks.Database = "degraded"
+		response.Status = "degraded"
 	}
 	if s.configWatcher != nil && s.configWatcher.PendingRestart() {
 		response.PendingRestart = true
@@ -1817,6 +1999,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		response.Status = "degraded"
 		response.DegradedReasons = appendHealthDegradedReason(response.DegradedReasons, "server_token_invalid")
 	}
+	if s.cfg.ConfigMigrationFailed {
+		if response.Status == "healthy" {
+			response.Status = "degraded"
+		}
+		response.DegradedReasons = appendHealthDegradedReason(response.DegradedReasons, "config_migration_failed")
+	}
 	statusCode := healthHTTPStatus(response.Status)
 	if strings.Contains(r.Header.Get("Accept"), "text/plain") {
 		if isAPIHealthPath(r.URL.Path, s.cfg.Server.APIVersion) {
@@ -1838,7 +2026,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		features := []healthPageRow{
 			{Label: i18n.Translate(lang, "health.tor"), Value: healthFeatureText(response.Features.Tor.Status, response.Features.Tor.Hostname, lang), Class: healthCheckClass(response.Features.Tor.Status)},
 			{Label: i18n.Translate(lang, "health.i2p"), Value: healthFeatureText(response.Features.I2P.Status, response.Features.I2P.Hostname, lang), Class: healthCheckClass(response.Features.I2P.Status)},
-			{Label: i18n.Translate(lang, "health.geoip"), Value: healthValueText(lang, healthEnabledStatus(response.Features.GeoIP)), Class: healthCheckClass(healthEnabledStatus(response.Features.GeoIP))},
+			{Label: i18n.Translate(lang, "health.geoip"), Value: healthValueText(lang, response.Features.GeoIP), Class: healthCheckClass(response.Features.GeoIP)},
 		}
 		stats := []healthPageRow{
 			{Label: i18n.Translate(lang, "health.total_requests"), Value: formatHealthCountLocale(response.Stats.RequestsTotal, lang)},
@@ -1898,13 +2086,6 @@ func healthCheckLabel(lang, key string) string {
 	return label
 }
 
-func healthEnabledStatus(enabled bool) string {
-	if enabled {
-		return "enabled"
-	}
-	return "disabled"
-}
-
 type healthPageRow struct {
 	Label string
 	Value string
@@ -1924,7 +2105,7 @@ func healthStatusClass(status string) string {
 
 func healthCheckClass(status string) string {
 	switch status {
-	case "ok", "healthy", "running", "enabled":
+	case "ok", "healthy", "running", "enabled", "active":
 		return "status-ok"
 	case "degraded", "starting", "unavailable":
 		return "status-warning"
@@ -2070,7 +2251,7 @@ func healthFrontendText(r *http.Request, response HealthResponse, lang string) s
 		healthFeatureText(response.Features.Tor.Status, response.Features.Tor.Hostname, lang),
 		i18n.Translate(lang, "health.i2p"), healthFeatureText(response.Features.I2P.Status, response.Features.I2P.Hostname, lang),
 		i18n.Translate(lang, "health.checks"))
-	fmt.Fprintf(&output, "%s: %s\n", i18n.Translate(lang, "health.geoip"), healthValueText(lang, healthEnabledStatus(response.Features.GeoIP)))
+	fmt.Fprintf(&output, "%s: %s\n", i18n.Translate(lang, "health.geoip"), healthValueText(lang, response.Features.GeoIP))
 	checkValues := response.Checks.Values()
 	for _, name := range response.Checks.OrderedKeys() {
 		fmt.Fprintf(&output, "  %s: %s\n", healthCheckLabel(lang, name), healthValueText(lang, checkValues[name]))
@@ -2098,7 +2279,10 @@ func healthAPIText(r *http.Request, response HealthResponse, lang string) string
 		fmt.Fprintf(&output, " state=%s", response.Features.I2P.State)
 	}
 	output.WriteByte('\n')
-	fmt.Fprintf(&output, "features.geoip: %s\n", healthEnabledStatus(response.Features.GeoIP))
+	fmt.Fprintf(&output, "features.geoip: %s\n", response.Features.GeoIP)
+	if response.Features.Database != nil {
+		fmt.Fprintf(&output, "features.database.fallback: %t\n", response.Features.Database.Fallback)
+	}
 	checkValues := response.Checks.Values()
 	for _, name := range response.Checks.OrderedKeys() {
 		fmt.Fprintf(&output, "checks.%s: %s\n", name, checkValues[name])
@@ -2207,6 +2391,17 @@ func (s *Server) handleGetCities(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cityList, total := s.citySvc.GetAll(page, limit)
+	if denied := s.deniedContentIDs(r); len(denied) > 0 {
+		all := filterCitiesByContentPolicy(s.citySvc.GetRaw(), denied)
+		total = len(all)
+		start := (page - 1) * limit
+		if start >= total {
+			cityList = []cities.City{}
+		} else {
+			end := min(start+limit, total)
+			cityList = all[start:end]
+		}
+	}
 	totalPages := (total + limit - 1) / limit
 
 	response := PaginatedResponse{
@@ -2242,7 +2437,7 @@ func (s *Server) handleSearchCities(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, http.StatusBadRequest, "INVALID_COUNTRY", i18n.Translate(i18n.LangFromRequest(r), "api_errors.invalid_country"))
 		return
 	}
-	results := s.citySvc.SearchByCountry(query, country, limit)
+	results := filterCitiesByContentPolicy(s.citySvc.SearchByCountry(query, country, limit), s.deniedContentIDs(r))
 	s.respondSuccess(w, results, len(results))
 }
 
@@ -2255,7 +2450,7 @@ func (s *Server) handleGetCityByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	city, found := s.citySvc.GetByID(id)
-	if !found {
+	if !found || contentIDDenied(s.deniedContentIDs(r), "city", strconv.Itoa(id)) {
 		s.respondError(w, http.StatusNotFound, "NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "api_errors.city_not_found"))
 		return
 	}
@@ -2276,7 +2471,7 @@ func (s *Server) handleGetCitiesByCountry(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	cityList := s.citySvc.GetByCountry(code, limit)
+	cityList := filterCitiesByContentPolicy(s.citySvc.GetByCountry(code, limit), s.deniedContentIDs(r))
 	s.respondSuccess(w, cityList, len(cityList))
 }
 
@@ -2306,7 +2501,7 @@ func (s *Server) handleFindNearestGET(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nearest, found := s.citySvc.FindNearest(lat, lon)
-	if !found {
+	if !found || contentIDDenied(s.deniedContentIDs(r), "city", strconv.Itoa(nearest.ID)) {
 		s.respondError(w, http.StatusNotFound, "NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "api_errors.no_cities_found"))
 		return
 	}
@@ -2343,7 +2538,7 @@ func (s *Server) handleFindNearestPOST(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nearest, found := s.citySvc.FindNearest(req.Latitude, req.Longitude)
-	if !found {
+	if !found || contentIDDenied(s.deniedContentIDs(r), "city", strconv.Itoa(nearest.ID)) {
 		s.respondError(w, http.StatusNotFound, "NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "api_errors.no_cities_found"))
 		return
 	}
@@ -2401,7 +2596,7 @@ func (s *Server) handleFindNearby(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := s.citySvc.FindNearby(lat, lon, radius, limit)
+	results := filterCityDistancesByContentPolicy(s.citySvc.FindNearby(lat, lon, radius, limit), s.deniedContentIDs(r))
 	s.respondSuccess(w, results, len(results))
 }
 
@@ -2441,6 +2636,14 @@ func (s *Server) handleRandomCity(w http.ResponseWriter, r *http.Request) {
 	}
 	index := int(time.Now().UnixNano() % int64(s.citySvc.Count()))
 	cityList, _ := s.citySvc.GetAll(index+1, 1)
+	if denied := s.deniedContentIDs(r); contentIDDenied(denied, "city", strconv.Itoa(cityList[0].ID)) {
+		available := filterCitiesByContentPolicy(s.citySvc.GetRaw(), denied)
+		if len(available) == 0 {
+			s.respondError(w, http.StatusNotFound, "NOT_FOUND", i18n.Translate(i18n.LangFromRequest(r), "api_errors.no_cities_available"))
+			return
+		}
+		cityList = available[index%len(available) : index%len(available)+1]
+	}
 	s.respondSuccess(w, cityList[0], 1)
 }
 
@@ -2451,6 +2654,14 @@ func (s *Server) handleRandomCityTxt(w http.ResponseWriter, r *http.Request) {
 	}
 	index := int(time.Now().UnixNano() % int64(s.citySvc.Count()))
 	cityList, _ := s.citySvc.GetAll(index+1, 1)
+	if denied := s.deniedContentIDs(r); contentIDDenied(denied, "city", strconv.Itoa(cityList[0].ID)) {
+		available := filterCitiesByContentPolicy(s.citySvc.GetRaw(), denied)
+		if len(available) == 0 {
+			s.respondText(w, i18n.Translate(i18n.LangFromRequest(r), "api_errors.no_cities_available")+"\n")
+			return
+		}
+		cityList = available[index%len(available) : index%len(available)+1]
+	}
 	city := cityList[0]
 	lang := i18n.LangFromRequest(r)
 	text := fmt.Sprintf("%s: %s\n%s: %s\n%s: %d\n%s: %.6f\n%s: %.6f\n",
@@ -2497,7 +2708,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 				data["SearchError"] = i18n.Translate(i18n.LangFromRequest(r), "search.zip_unavailable")
 				searchErrorCode = "MAINTENANCE"
 				searchStatus = http.StatusServiceUnavailable
-			} else if record, ok := s.zipSvc.Lookup(query); ok {
+			} else if record, ok := s.zipSvc.Lookup(query); ok && !contentIDDenied(s.deniedContentIDs(r), "zipcode", record.ZIP) {
 				data["ZIPRecord"] = record
 			}
 		} else if searchType != "city" {
@@ -2519,7 +2730,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 					searchErrorCode = "INVALID_LIMIT"
 				} else {
 					data["Limit"] = limit
-					data["Cities"] = s.citySvc.SearchByCountry(query, country, limit)
+					data["Cities"] = filterCitiesByContentPolicy(s.citySvc.SearchByCountry(query, country, limit), s.deniedContentIDs(r))
 				}
 			}
 		}
@@ -2541,7 +2752,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 				s.respondSuccess(w, record, 1)
 				return
 			}
-			results := s.zipSvc.Search(query, "", 20)
+			results := filterZipcodesByContentPolicy(s.zipSvc.Search(query, "", 20), s.deniedContentIDs(r))
 			s.respondSuccess(w, results, len(results))
 			return
 		}
@@ -2584,7 +2795,7 @@ func (s *Server) handleCoordinatesPage(w http.ResponseWriter, r *http.Request) {
 			searchErrorCode = "INVALID_LIMIT"
 		default:
 			data["Radius"], data["Limit"] = strconv.FormatFloat(radius, 'f', -1, 64), limit
-			data["Nearby"] = s.citySvc.FindNearby(latitude, longitude, radius, limit)
+			data["Nearby"] = filterCityDistancesByContentPolicy(s.citySvc.FindNearby(latitude, longitude, radius, limit), s.deniedContentIDs(r))
 		}
 		if data["SearchError"] != nil {
 			if acceptsMediaType(r.Header.Get("Accept"), "application/json") {
@@ -3050,10 +3261,48 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, "openapi.tmpl", map[string]interface{}{"ReturnTo": r.URL.RequestURI()})
 }
 
+// WriteOpenAPISpec writes the generated OpenAPI document without HTTP middleware.
+func (s *Server) WriteOpenAPISpec(w http.ResponseWriter, r *http.Request) {
+	s.writeGeneratedOpenAPISpec(w, r)
+}
+
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
+	lang := i18n.LangFromRequest(r)
+	description := i18n.Translate(lang, "swagger.description")
+	if s.zipSvc == nil {
+		description = i18n.Translate(lang, "pages.about.description")
+	}
+	conditions := map[string]bool{
+		"healthz.root.enabled": s.cfg.Server.Healthz.Root.Enabled,
+	}
+	spec, err := serveOpenAPISnapshot(swaggertheme.OpenAPISnapshot(), s.cfg.Server.APIVersion, s.baseURL, s.version, i18n.Translate(lang, "swagger.title"), description, conditions)
+	if err != nil {
+		s.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", i18n.Translate(lang, "errors.server_error"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(spec)
+}
+
+func (s *Server) writeGeneratedOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	apiPrefix := "/api/" + s.cfg.Server.APIVersion
 	lang := i18n.LangFromRequest(r)
-	paths := openAPIPaths(s.router, apiPrefix, lang, s.cfg.CLI.BinaryDownload.RequireAuth)
+	paths := openAPIPathsFromRegistry(s.apiRoutes, apiPrefix, lang, s.cfg.CLI.BinaryDownload.RequireAuth)
+	schemas := map[string]interface{}{
+		"ErrorResponse": map[string]interface{}{
+			"type":        "object",
+			"description": i18n.Translate(lang, "swagger.schema_error_response"),
+			"properties": map[string]interface{}{
+				"ok":      map[string]string{"type": "boolean"},
+				"error":   map[string]interface{}{"type": "string", "description": i18n.Translate(lang, "swagger.schema_error_code")},
+				"message": map[string]interface{}{"type": "string", "description": i18n.Translate(lang, "swagger.schema_error_message")},
+			},
+		},
+	}
+	for name, schema := range apiResponseSchemas() {
+		schemas[name] = schema
+	}
 	description := i18n.Translate(lang, "swagger.description")
 	if s.zipSvc == nil {
 		description = i18n.Translate(lang, "pages.about.description")
@@ -3073,17 +3322,7 @@ func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 			"securitySchemes": map[string]interface{}{
 				"BearerAuth": map[string]string{"type": "http", "scheme": "bearer"},
 			},
-			"schemas": map[string]interface{}{
-				"ErrorResponse": map[string]interface{}{
-					"type":        "object",
-					"description": i18n.Translate(lang, "swagger.schema_error_response"),
-					"properties": map[string]interface{}{
-						"ok":      map[string]string{"type": "boolean"},
-						"error":   map[string]interface{}{"type": "string", "description": i18n.Translate(lang, "swagger.schema_error_code")},
-						"message": map[string]interface{}{"type": "string", "description": i18n.Translate(lang, "swagger.schema_error_message")},
-					},
-				},
-			},
+			"schemas": schemas,
 		},
 	}
 	s.respondJSON(w, http.StatusOK, spec)
@@ -3096,12 +3335,15 @@ func openAPIPaths(router *chi.Mux, apiPrefix, lang string, cliBinaryAuth bool) m
 			!strings.HasPrefix(route, "/api/") && route != "/mcp" {
 			return nil
 		}
+		if strings.HasSuffix(route, ".txt") && !strings.HasSuffix(route, "/server/healthz.txt") {
+			return nil
+		}
 		if route == "/api/v1" || strings.HasPrefix(route, "/api/v1/") {
 			route = apiPrefix + strings.TrimPrefix(route, "/api/v1")
 		}
 		methodName := strings.ToLower(method)
 		switch methodName {
-		case "get", "head", "post", "put", "patch", "delete", "options":
+		case "get", "post", "put", "patch", "delete":
 		default:
 			return nil
 		}

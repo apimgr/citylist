@@ -165,14 +165,16 @@
           "Query": "Read-only queries for city and ZIP-code reference data.",
           "City": "A city record from the embedded global dataset.",
           "Zipcode": "A United States ZIP-code record from the embedded dataset.",
-          "Coordinates": "Geographic latitude and longitude in decimal degrees."
+          "Coordinates": "Geographic latitude and longitude in decimal degrees.",
+          "generated": "A structured response type in the Citylist public API."
         },
         "queries": {
           "cities": "List or search cities, optionally filtered by country.",
           "cityByID": "Look up a city by its GeoNames identifier.",
           "nearestCity": "Find the nearest city to geographic coordinates.",
           "zipcode": "Look up a United States ZIP code.",
-          "zipcodes": "Search United States ZIP codes by city and optional state."
+          "zipcodes": "Search United States ZIP codes by city and optional state.",
+          "generated": "A public, read-only API query."
         },
         "arguments": {
           "search": "Text used to search city or ZIP-code records.",
@@ -195,7 +197,8 @@
           "zipcode_lat": "Latitude in decimal degrees.",
           "zipcode_lon": "Longitude in decimal degrees.",
           "coordinates_lat": "Latitude in decimal degrees.",
-          "coordinates_lon": "Longitude in decimal degrees."
+          "coordinates_lon": "Longitude in decimal degrees.",
+          "generated": "A value in the API response."
         }
       }
     },
@@ -510,7 +513,6 @@
       "error_load_config": "Failed to load configuration: {error}",
       "error_configure_logging": "Failed to configure logging: {error}",
       "error_configure_access_logging": "Failed to configure access logging: {error}",
-      "error_i2p_setting": "Invalid I2P setting: {error}",
       "error_save_listener_config": "Failed to save first-run listener configuration: {error}",
       "startup_initial_token": "Initial operator token (save this value): {token}",
       "error_print_initial_token": "Unable to print initial operator token",
@@ -541,7 +543,6 @@
       "startup_listening": "Starting citylist server on {address}",
       "error_server": "Server error: {error}",
       "error_close_database": "Failed to close database: {error}",
-      "help": "{binary} {version} - Global city and US ZIP code lookup service\n\nUsage:\n  {binary} [flags]\n\nInformation:\n  -h, --help                             Show help\n  -v, --version                          Show version\n      --status                           Show server status and health\n\nShell Integration:\n      --shell completions [SHELL]        Print shell completions\n      --shell init [SHELL]               Print shell init command\n      --shell --help                     Show shell help\n\nServer Configuration:\n      --mode {production|development|debug}  Application mode\n      --config DIR                       Config directory\n      --data DIR                         Data directory\n      --cache DIR                        Cache directory\n      --log DIR                          Log directory\n      --backup DIR                       Backup directory\n      --pid FILE                         PID file path\n      --address ADDR                     Listen address (default: [::])\n      --port PORT                        Listen port (default: random 64000-64999, 80 in container)\n      --i2p[=BOOL]                       Enable or disable the optional I2P eepsite\n      --baseurl PATH                     URL path prefix (default: /)\n      --daemon                           Run as daemon\n      --debug                            Enable debug logging\n      --color {auto|yes|no}              Color output (default: auto)\n      --lang CODE                        Language for output (default: auto)\n\nService Management:\n      --service CMD                      Service management (run --service --help for details)\n      --maintenance CMD                  Maintenance operations (run --maintenance --help for details)\n      --update [CMD]                     Check or install updates (run --update --help for details)\n\nRun '{binary} <flag> --help' (for example '{binary} --service --help') for command details.",
       "maintenance_help": "Maintenance commands:\n  --maintenance backup [file]\n  --maintenance restore <file>\n  --maintenance update [check|yes|branch {stable|beta|devel}]\n  --maintenance mode\n  --maintenance setup\n  --maintenance pgp {generate|rotate|publish|export|import|delete}\n  --maintenance token {list|revoke <prefix> [--yes]}\n  --maintenance secret rotate <name>\n  --maintenance data {export|delete} --owner <prefix>\n  --maintenance compliance report\n\nPGP key export, import, secret rotation, and token revocation require operator authorization and typed confirmation.\nToken revocation and data deletion accept --yes to skip the typed confirmation in scripts.",
       "service_help": "Service management commands:\n\nstart                                  - Start the service\nstop                                   - Stop the service\nrestart                               - Restart the service\nreload                                - Reload configuration without restart\n\n--install                             - Install, enable, and start service\n--disable                             - Stop and disable service (keeps data)\n--uninstall                           - Stop, disable, and remove everything (keeps binary)\n\nCurrent status:",
       "service_status_unavailable": "Status unavailable: {error}",

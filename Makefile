@@ -31,17 +31,39 @@ PLATFORMS ?= linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,win
 REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
 GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
-DOCKER_MEM ?= 4g
+DOCKER_MEM ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
-GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) -v "$(PWD):/app" -v "$(GO_CACHE):/usr/local/share/go/pkg/mod" -v "$(GO_BUILD):/usr/local/share/go/cache" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false
+GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) -v "$(PWD):/app" -v "$(GO_CACHE):/usr/local/share/go/pkg/mod" -v "$(GO_BUILD):/usr/local/share/go/cache" -w /app -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false
 GO_DOCKER := $(GO_DOCKER_RUN) -v "$(abspath $(BINDIR)):/build" -v "$(abspath $(RELDIR)):/release" casjaysdev/go:latest
 
 .DEFAULT_GOAL := help
-.PHONY: build test release docker clean help
+.PHONY: build test release docker clean help api-check api-snapshot
 
-build: clean
+api-check:
+	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"
+	@$(GO_DOCKER_RUN) -v "$(PROJECT_TMP_DIR):/project-tmp" casjaysdev/go:latest sh -ec ' \
+		go mod download; \
+		RUN_DIR=$$(mktemp -d "/project-tmp/runs/$(INTERNAL_NAME)-api-XXXXXX"); \
+		trap '\''rm -r "$$RUN_DIR"'\'' EXIT; \
+		mkdir -p "$$RUN_DIR/generated-api"; \
+		PROJECT_TMP_DIR=/project-tmp go run ./src/apigen "$$RUN_DIR/generated-api"; \
+		cmp src/swagger/openapi.json "$$RUN_DIR/generated-api/openapi.json"; \
+		cmp src/graphql/schema.graphql "$$RUN_DIR/generated-api/schema.graphql"'
+
+api-snapshot:
+	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"
+	@$(GO_DOCKER_RUN) -v "$(PROJECT_TMP_DIR):/project-tmp" casjaysdev/go:latest sh -ec ' \
+		go mod download; \
+		RUN_DIR=$$(mktemp -d "/project-tmp/runs/$(INTERNAL_NAME)-api-XXXXXX"); \
+		trap '\''rm -r "$$RUN_DIR"'\'' EXIT; \
+		mkdir -p "$$RUN_DIR/generated-api"; \
+		PROJECT_TMP_DIR=/project-tmp go run ./src/apigen "$$RUN_DIR/generated-api"; \
+		cp "$$RUN_DIR/generated-api/openapi.json" src/swagger/openapi.json; \
+		cp "$$RUN_DIR/generated-api/schema.graphql" src/graphql/schema.graphql'
+
+build: api-check clean
 	@mkdir -p "$(BINDIR)" "$(RELDIR)" "$(GO_CACHE)" "$(GO_BUILD)"
 	@$(GO_DOCKER) sh -ec 'go mod tidy; go mod download; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$(DEBUG_GCFLAGS)" -ldflags "$(DEBUG_LDFLAGS)" -o "/build/$(PROJECT_NAME)" ./src; \
@@ -55,7 +77,7 @@ build: clean
 			case "$$OS" in linux|darwin|windows) GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$(DEBUG_GCFLAGS)" -tags gui -ldflags "$(DEBUG_LDFLAGS)" -o "/build/$(PROJECT_NAME)-cli-gui-$$OS-$$ARCH$$EXT" ./src/client ;; esac; \
 		done'
 
-test:
+test: api-check
 	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"
 	@$(GO_DOCKER_RUN) -v "$(PROJECT_TMP_DIR)/runs:/runs" casjaysdev/go:latest sh -ec ' \
 		COVDIR=$$(mktemp -d "/runs/$(INTERNAL_NAME)-XXXXXX"); \
@@ -63,7 +85,7 @@ test:
 		go mod download; \
 		go vet ./...; \
 		staticcheck ./...; \
-		govulncheck ./...; \
+		GOMEMLIMIT=4GiB govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		mkdir -p "$$COVDIR/data"; \
 		TMPDIR="$$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
@@ -74,9 +96,8 @@ test:
 		echo "Tests complete - coverage: $$COVERAGE% (>= 60% required)"'
 	@./tests/run_tests.sh
 
-release:
+release: api-check clean
 	@mkdir -p "$(RELDIR)" "$(GO_CACHE)" "$(GO_BUILD)"
-	@rm -rf "$(RELDIR)"/*
 	@$(GO_DOCKER_RUN) -v "$(abspath $(RELDIR)):/release" casjaysdev/go:latest sh -ec 'go mod tidy; go mod download; \
 		for platform in $$(printf "%s" "$(PLATFORMS)" | tr "," " "); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
@@ -99,7 +120,7 @@ docker:
 	@tests/check-image.sh "$(REGISTRY):$(VERSION)"
 
 clean:
-	@rm -rf "$(BINDIR)" "$(RELDIR)"
+	@for builddir in "$(BINDIR)" "$(RELDIR)"; do if [ -d "$$builddir" ]; then rm -r -- "$$builddir"; fi; done
 
 help:
-	@printf '%s\n' 'Targets:' '  build    Debug binaries for all platforms under $(BINDIR)' '  test     Static analysis, vulnerability scan, unit tests and basic binary checks' '  release  Production binaries, source archive and checksums under $(RELDIR)' '  docker   Build the host-platform image locally without pushing' '  clean    Remove generated binaries and releases under $(PROJECT_TMP_DIR)/go/' '  help     List targets (default)'
+	@printf '%s\n' 'Targets:' '  build       Debug binaries for all platforms under $(BINDIR)' '  test        Static analysis, vulnerability scan, unit tests and basic binary checks' '  release     Production binaries, source archive and checksums under $(RELDIR)' '  api-check   Generate API candidates in project temp and compare committed snapshots' '  api-snapshot Generate API candidates in project temp and promote snapshots' '  docker      Build the host-platform image locally without pushing' '  clean       Remove generated binaries and releases under $(PROJECT_TMP_DIR)/go/' '  help        List targets (default)'

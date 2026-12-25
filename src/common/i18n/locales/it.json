@@ -165,14 +165,16 @@
           "Query": "Query di sola lettura per i dati di riferimento di città e codici ZIP.",
           "City": "Record di una città dal dataset globale incorporato.",
           "Zipcode": "Record di un codice ZIP statunitense dal dataset incorporato.",
-          "Coordinates": "Latitudine e longitudine geografiche in gradi decimali."
+          "Coordinates": "Latitudine e longitudine geografiche in gradi decimali.",
+          "generated": "Tipo di risposta strutturata dell’API pubblica Citylist."
         },
         "queries": {
           "cities": "Elenca o cerca città, con filtro facoltativo per paese.",
           "cityByID": "Cerca una città tramite identificativo GeoNames.",
           "nearestCity": "Trova la città più vicina alle coordinate geografiche.",
           "zipcode": "Cerca un codice ZIP statunitense.",
-          "zipcodes": "Cerca codici ZIP statunitensi per città e stato facoltativo."
+          "zipcodes": "Cerca codici ZIP statunitensi per città e stato facoltativo.",
+          "generated": "Query pubblica di sola lettura dell’API."
         },
         "arguments": {
           "search": "Testo di ricerca per città o codici ZIP.",
@@ -195,7 +197,8 @@
           "zipcode_lat": "Latitudine in gradi decimali.",
           "zipcode_lon": "Longitudine in gradi decimali.",
           "coordinates_lat": "Latitudine in gradi decimali.",
-          "coordinates_lon": "Longitudine in gradi decimali."
+          "coordinates_lon": "Longitudine in gradi decimali.",
+          "generated": "Un valore nella risposta dell’API."
         }
       }
     },
@@ -338,7 +341,6 @@
       "error_load_config": "Impossibile caricare la configurazione: {error}",
       "error_configure_logging": "Impossibile configurare il logging: {error}",
       "error_configure_access_logging": "Impossibile configurare il log degli accessi: {error}",
-      "error_i2p_setting": "Impostazione I2P non valida: {error}",
       "error_save_listener_config": "Impossibile salvare la configurazione iniziale dei listener: {error}",
       "startup_initial_token": "Token iniziale dell’operatore (salvare questo valore): {token}",
       "error_print_initial_token": "Impossibile mostrare il token iniziale dell’operatore",
@@ -369,7 +371,6 @@
       "startup_listening": "Avvio del server citylist su {address}",
       "error_server": "Errore del server: {error}",
       "error_close_database": "Impossibile chiudere il database: {error}",
-      "help": "{binary} {version} - Global city and US ZIP code lookup service\n\nUso:\n  {binary} [flags]\n\nInformazioni:\n  -h, --help                             Mostra aiuto\n  -v, --version                          Mostra versione\n      --status                           Mostra stato e integrità del server\n\nIntegrazione shell:\n      --shell completions [SHELL]        Stampa i completamenti della shell\n      --shell init [SHELL]               Stampa il comando di inizializzazione della shell\n      --shell --help                     Mostra aiuto della shell\n\nConfigurazione del server:\n      --mode {production|development|debug}  Modalità dell’applicazione\n      --config DIR                       Directory di configurazione\n      --data DIR                         Directory dei dati\n      --cache DIR                        Directory cache\n      --log DIR                          Directory dei log\n      --backup DIR                       Directory dei backup\n      --pid FILE                         Percorso del file PID\n      --address ADDR                     Indirizzo di ascolto (default: [::])\n      --port PORT                        Porta di ascolto (default: random 64000-64999, 80 in container)\n      --i2p[=BOOL]                       Abilita o disabilita il sito I2P opzionale\n      --baseurl PATH                     Prefisso del percorso URL (default: /)\n      --daemon                           Esegui come daemon\n      --debug                            Abilita il logging di debug\n      --color {auto|yes|no}              Output a colori (default: auto)\n      --lang CODE                        Lingua dell’output (default: auto)\n\nGestione del servizio:\n      --service CMD                      Gestione del servizio (run --service --help for details)\n      --maintenance CMD                  Operazioni di manutenzione (run --maintenance --help for details)\n      --update [CMD]                     Verifica o installa aggiornamenti (run --update --help for details)\n\nEsegui '{binary} <flag> --help' (for example '{binary} --service --help') per i dettagli dei comandi.",
       "maintenance_help": "Comandi di manutenzione:\n  --maintenance backup [file]\n  --maintenance restore <file>\n  --maintenance update [check|yes|branch {stable|beta|devel}]\n  --maintenance mode\n  --maintenance setup\n  --maintenance pgp {generate|rotate|publish|export|import|delete}\n  --maintenance token {list|revoke <prefix> [--yes]}\n  --maintenance secret rotate <name>\n  --maintenance data {export|delete} --owner <prefix>\n  --maintenance compliance report\n\nPGP key export, import, secret rotation, and token revocation require operator authorization and typed confirmation.\nToken revocation and data deletion accept --yes to skip the typed confirmation in scripts.",
       "service_help": "Comandi di gestione del servizio:\n\nstart                                  - Avvia il servizio\nstop                                   - Arresta il servizio\nrestart                               - Riavvia il servizio\nreload                                - Ricarica la configurazione senza riavviare\n\n--install                             - Installa, abilita e avvia il servizio\n--disable                             - Arresta e disabilita il servizio (conserva i dati)\n--uninstall                           - Arresta, disabilita e rimuove tutto (conserva il binario)\n\nStato attuale:",
       "service_status_unavailable": "Stato non disponibile: {error}",

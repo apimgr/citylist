@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/apimgr/citylist/src/common/theme"
 	"github.com/apimgr/citylist/src/config"
 	"github.com/apimgr/citylist/src/database"
+	"github.com/go-chi/chi/v5"
 )
 
 func testServer(t *testing.T) *Server {
@@ -362,6 +364,9 @@ func TestDirectHTMLPageGetsBuildCacheHeaders(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "GeoNames") || !strings.Contains(rec.Body.String(), "creativecommons.org/licenses/by/4.0") {
 		t.Fatal("about page is missing the GeoNames source and CC BY 4.0 attribution")
 	}
+	if strings.Contains(rec.Body.String(), "apimgr-citylist.readthedocs.io") {
+		t.Fatal("about page linked to an unconfigured documentation host")
+	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("about page Cache-Control = %q, want no-store", got)
 	}
@@ -423,7 +428,7 @@ func TestGraphQLExplorerProvidesNoJavaScriptQueryPath(t *testing.T) {
 		}
 	}
 
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader("query=%7Bcities%28limit%3A1%29%7Bname%7D%7D"))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader("query=%7Bcities%28limit%3A1%29%7Bcities%7Bname%7D%7D%7D"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 	recorder := httptest.NewRecorder()
@@ -435,17 +440,17 @@ func TestGraphQLExplorerProvidesNoJavaScriptQueryPath(t *testing.T) {
 	if !strings.Contains(result.Body.String(), `"data"`) {
 		t.Fatalf("form-encoded GraphQL query returned %q, want a data result", result.Body.String())
 	}
-	get := doRequest(t, s, http.MethodGet, "/api/v1/server/graphql?query="+url.QueryEscape(`{cities(limit:1){name}}`), nil)
+	get := doRequest(t, s, http.MethodGet, "/api/v1/server/graphql?query="+url.QueryEscape(`{cities(limit:1){cities{name}}}`), nil)
 	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"London"`) {
 		t.Errorf("GET GraphQL query = %d %q, want a London result", get.Code, get.Body.String())
 	}
 	variables := url.QueryEscape(`{"limit":1}`)
-	variableQuery := url.QueryEscape(`query CityList($limit:Int){cities(limit:$limit){name}}`)
+	variableQuery := url.QueryEscape(`query CityList($limit:Int){cities(limit:$limit){cities{name}}}`)
 	variableResult := doRequest(t, s, http.MethodGet, "/api/graphql?query="+variableQuery+"&variables="+variables+"&operationName=CityList", nil)
 	if variableResult.Code != http.StatusOK || !strings.Contains(variableResult.Body.String(), `"London"`) {
 		t.Errorf("GET GraphQL query with variables = %d %q", variableResult.Code, variableResult.Body.String())
 	}
-	mutation := doRequest(t, s, http.MethodGet, "/api/v1/server/graphql?query="+url.QueryEscape(`mutation { cities(limit:1) { name } }`), nil)
+	mutation := doRequest(t, s, http.MethodGet, "/api/v1/server/graphql?query="+url.QueryEscape(`mutation { cities(limit:1) { cities { name } } }`), nil)
 	if mutation.Code != http.StatusOK || !strings.Contains(mutation.Body.String(), `"errors"`) {
 		t.Errorf("GET GraphQL mutation = %d %q, want a non-executed GraphQL error", mutation.Code, mutation.Body.String())
 	}
@@ -553,7 +558,7 @@ func TestHealthz(t *testing.T) {
 		var features struct {
 			Tor   map[string]interface{} `json:"tor"`
 			I2P   map[string]interface{} `json:"i2p"`
-			GeoIP bool                   `json:"geoip"`
+			GeoIP string                 `json:"geoip"`
 		}
 		if err := json.Unmarshal(payload["features"], &features); err != nil {
 			t.Fatalf("decode health features: %v", err)
@@ -1097,6 +1102,25 @@ func TestHealthDegradedReasonsPreserveSimultaneousCauses(t *testing.T) {
 	want := []string{"config_migration_failed", "server_token_invalid"}
 	if len(reasons) != len(want) || !slices.Equal(reasons, want) {
 		t.Fatalf("degraded reasons = %v, want %v", reasons, want)
+	}
+}
+
+func TestConfigurationMigrationFailureDegradesHealth(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ConfigMigrationFailed = true
+	server := testServerWithConfig(t, cfg)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	var health struct {
+		Status          string   `json:"status"`
+		DegradedReasons []string `json:"degraded_reasons"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if health.Status != "degraded" || !slices.Contains(health.DegradedReasons, "config_migration_failed") {
+		t.Fatalf("migration failure health = status %q, reasons %v", health.Status, health.DegradedReasons)
 	}
 }
 
@@ -1847,8 +1871,14 @@ func TestSitemapChildRouteMatcherAndMethods(t *testing.T) {
 	}
 	for _, method := range []string{http.MethodHead, http.MethodPost} {
 		response := doRequest(t, s, method, "/sitemap-1.xml", nil)
-		if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
-			t.Errorf("%s /sitemap-1.xml = %d, Allow %q; want 405, GET", method, response.Code, response.Header().Get("Allow"))
+		if method == http.MethodHead {
+			if response.Code != http.StatusOK || response.Body.Len() != 0 {
+				t.Errorf("HEAD /sitemap-1.xml = %d with %d-byte body; want 200 with no body", response.Code, response.Body.Len())
+			}
+			continue
+		}
+		if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != "GET, HEAD" {
+			t.Errorf("%s /sitemap-1.xml = %d, Allow %q; want 405, GET, HEAD", method, response.Code, response.Header().Get("Allow"))
 		}
 	}
 }
@@ -2110,8 +2140,98 @@ func TestCORSMiddleware(t *testing.T) {
 	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
 		t.Errorf("CORS header = %q, want *", rec.Header().Get("Access-Control-Allow-Origin"))
 	}
+	if got := rec.Header().Get("Access-Control-Allow-Methods"); got != "GET, HEAD, OPTIONS" {
+		t.Errorf("CORS methods = %q, want GET, HEAD, OPTIONS", got)
+	}
 	if rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Errorf("wildcard CORS must not allow credentials: %q", rec.Header().Get("Access-Control-Allow-Credentials"))
+	}
+	unknown := httptest.NewRequest(http.MethodOptions, "/api/v1/unknown", nil)
+	unknown.Header.Set("Origin", "https://client.example")
+	unknownRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(unknownRec, unknown)
+	if unknownRec.Code != http.StatusNotFound || unknownRec.Header().Get("Access-Control-Allow-Origin") != "" || unknownRec.Header().Get("Access-Control-Allow-Methods") != "" {
+		t.Errorf("unmatched preflight = %d with CORS headers %v; want 404 without CORS headers", unknownRec.Code, unknownRec.Header())
+	}
+}
+
+func TestHeadImplicitlyUsesGetRoute(t *testing.T) {
+	s := testServer(t)
+	for _, path := range []string{"/server/about", "/server/contact", "/api/v1/cities?limit=1"} {
+		get := doRequest(t, s, http.MethodGet, path, nil)
+		headRequest := httptest.NewRequest(http.MethodHead, path, nil)
+		if strings.HasPrefix(path, "/api/") {
+			headRequest.Header.Set("Accept", "application/json")
+		} else {
+			headRequest.Header.Set("Accept", "text/html")
+		}
+		head := httptest.NewRecorder()
+		s.Router().ServeHTTP(head, headRequest)
+		if head.Code != get.Code {
+			t.Errorf("HEAD %s status = %d, GET status = %d", path, head.Code, get.Code)
+		}
+		getHeaders := get.Header().Clone()
+		getHeaders.Del("Set-Cookie")
+		headHeaders := head.Header().Clone()
+		headHeaders.Del("Set-Cookie")
+		if !reflect.DeepEqual(headHeaders, getHeaders) {
+			t.Errorf("HEAD %s headers differ from GET", path)
+		}
+		if head.Header().Get("Content-Type") != get.Header().Get("Content-Type") {
+			t.Errorf("HEAD %s Content-Type = %q, GET Content-Type = %q", path, head.Header().Get("Content-Type"), get.Header().Get("Content-Type"))
+		}
+		if head.Body.Len() != 0 {
+			t.Errorf("HEAD %s returned a %d-byte body", path, head.Body.Len())
+		}
+		if len(head.Header().Values("Set-Cookie")) != 0 {
+			t.Errorf("HEAD %s set cookies %q", path, head.Header().Values("Set-Cookie"))
+		}
+	}
+}
+
+func TestRegisteredGetRoutesSupportHead(t *testing.T) {
+	s := testServer(t)
+	var paths []string
+	if err := chi.Walk(s.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if method == http.MethodGet {
+			for strings.Contains(route, "{") {
+				start := strings.Index(route, "{")
+				end := strings.Index(route[start:], "}")
+				if end < 0 {
+					break
+				}
+				end += start
+				route = route[:start] + "probe" + route[end+1:]
+			}
+			route = strings.ReplaceAll(route, "*", "probe")
+			paths = append(paths, route)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk registered routes: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("router has no registered GET routes")
+	}
+	for index, path := range paths {
+		remoteAddress := "198.18." + strconv.Itoa(index+1) + ".1:1234"
+		getRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		getRequest.RemoteAddr = remoteAddress
+		get := httptest.NewRecorder()
+		s.Router().ServeHTTP(get, getRequest)
+		headRequest := httptest.NewRequest(http.MethodHead, path, nil)
+		headRequest.RemoteAddr = remoteAddress
+		head := httptest.NewRecorder()
+		s.Router().ServeHTTP(head, headRequest)
+		if head.Code != get.Code {
+			t.Errorf("HEAD %s status = %d, GET status = %d", path, head.Code, get.Code)
+		}
+		if head.Body.Len() != 0 {
+			t.Errorf("HEAD %s returned a %d-byte body", path, head.Body.Len())
+		}
+		if len(head.Header().Values("Set-Cookie")) != 0 {
+			t.Errorf("HEAD %s set cookies %q", path, head.Header().Values("Set-Cookie"))
+		}
 	}
 }
 
@@ -2153,6 +2273,7 @@ func TestCORSMiddlewareUsesResolvedOrigins(t *testing.T) {
 	proxyConfig := config.DefaultConfig()
 	proxyConfig.Server.CORS.AllowedOrigins = nil
 	proxyConfig.Server.TrustedProxies.Additional = []string{"127.0.0.1/32"}
+	proxyConfig.Server.URLDetection.MinSamples = 1
 	proxyServer := testServerWithConfig(t, proxyConfig)
 	proxyRequest := httptest.NewRequest(http.MethodGet, "/api/v1/cities", nil)
 	proxyRequest.RemoteAddr = "127.0.0.1:4567"

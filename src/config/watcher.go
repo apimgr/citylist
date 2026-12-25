@@ -32,6 +32,7 @@ type ConfigReloadCallback func(previous, next *Config, restartRequired []string)
 // only complete configurations that pass the normal loader and validation.
 type ConfigWatcher struct {
 	configPath string
+	dataDir    string
 	callback   ConfigReloadCallback
 	audit      func(string, []string) error
 	interval   time.Duration
@@ -54,7 +55,7 @@ func (w *ConfigWatcher) SetAuditCallback(callback func(string, []string) error) 
 
 // NewConfigWatcher creates a watcher using the already-loaded configuration as
 // its last known-good state.
-func NewConfigWatcher(configPath string, initial *Config, callback ConfigReloadCallback) (*ConfigWatcher, error) {
+func NewConfigWatcher(configPath string, initial *Config, callback ConfigReloadCallback, dataDirs ...string) (*ConfigWatcher, error) {
 	if strings.TrimSpace(configPath) == "" {
 		return nil, fmt.Errorf("configuration path is required")
 	}
@@ -64,7 +65,11 @@ func NewConfigWatcher(configPath string, initial *Config, callback ConfigReloadC
 	if callback == nil {
 		return nil, fmt.Errorf("configuration reload callback is required")
 	}
-	signature, err := configurationFilesSignature(configPath)
+	dataDir := ""
+	if len(dataDirs) > 0 {
+		dataDir = strings.TrimSpace(dataDirs[0])
+	}
+	signature, err := configurationFilesSignature(configPath, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +79,7 @@ func NewConfigWatcher(configPath string, initial *Config, callback ConfigReloadC
 	}
 	return &ConfigWatcher{
 		configPath: filepath.Clean(configPath),
+		dataDir:    dataDir,
 		callback:   callback,
 		interval:   configWatchInterval,
 		debounce:   configWatchDebounce,
@@ -101,7 +107,7 @@ func (w *ConfigWatcher) Run(ctx context.Context) {
 }
 
 func (w *ConfigWatcher) checkForChanges(ctx context.Context) error {
-	observed, err := configurationFilesSignature(w.configPath)
+	observed, err := configurationFilesSignature(w.configPath, w.dataDir)
 	if err != nil {
 		return err
 	}
@@ -115,7 +121,7 @@ func (w *ConfigWatcher) checkForChanges(ctx context.Context) error {
 	if err := waitForConfigDebounce(ctx, w.debounce); err != nil {
 		return err
 	}
-	stable, err := configurationFilesSignature(w.configPath)
+	stable, err := configurationFilesSignature(w.configPath, w.dataDir)
 	if err != nil {
 		return err
 	}
@@ -132,7 +138,7 @@ func (w *ConfigWatcher) checkForChanges(ctx context.Context) error {
 		w.auditReload("config.reload_rejected", rejectedConfigKeys(w.configPath, w.currentConfig()))
 		return err
 	}
-	loadedSignature, err := configurationFilesSignature(w.configPath)
+	loadedSignature, err := configurationFilesSignature(w.configPath, w.dataDir)
 	if err != nil {
 		return err
 	}
@@ -356,13 +362,15 @@ func restartSensitiveSnapshot(configPath string) (map[string]string, error) {
 	return result, nil
 }
 
-func configurationFilesSignature(configPath string) (string, error) {
+func configurationFilesSignature(configPath string, dataDirs ...string) (string, error) {
 	root := filepath.Dir(configPath)
 	paths := []string{
 		configPath,
 		filepath.Join(root, "secrets.yml"),
 		resolveServerDropinDir(root),
-		filepath.Join(root, "assets"),
+	}
+	if len(dataDirs) > 0 && strings.TrimSpace(dataDirs[0]) != "" {
+		paths = append(paths, filepath.Join(strings.TrimSpace(dataDirs[0]), "assets"))
 	}
 	entries := make([]string, 0, 32)
 	for _, path := range paths {
@@ -387,6 +395,19 @@ func appendConfigTree(path string, entries *[]string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("inspect configuration path %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		if err := appendConfigFile(path, info, entries); err != nil {
+			return err
+		}
+		resolvedPath, err := filepath.EvalSymlinks(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("resolve configuration path %s: %w", path, err)
+		}
+		return appendConfigTree(resolvedPath, entries)
 	}
 	if !info.IsDir() {
 		return appendConfigFile(path, info, entries)
@@ -420,6 +441,20 @@ func appendConfigFile(path string, info fs.FileInfo, entries *[]string) error {
 			return fmt.Errorf("read configuration symlink %s: %w", clean, err)
 		}
 		*entries = append(*entries, fmt.Sprintf("link:%s:%s", clean, target))
+		resolvedPath, err := filepath.EvalSymlinks(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("resolve configuration symlink %s: %w", clean, err)
+		}
+		resolvedInfo, err := os.Stat(resolvedPath)
+		if err != nil {
+			return fmt.Errorf("inspect configuration symlink target %s: %w", clean, err)
+		}
+		if resolvedInfo.Mode().IsRegular() {
+			return appendConfigFile(resolvedPath, resolvedInfo, entries)
+		}
 		return nil
 	}
 	if !info.Mode().IsRegular() {

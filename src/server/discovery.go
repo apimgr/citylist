@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/apimgr/citylist/src/common/i18n"
-	"github.com/go-chi/chi/v5"
 )
 
 func (s *Server) handleLLMSTxt(w http.ResponseWriter, r *http.Request) {
@@ -15,12 +14,12 @@ func (s *Server) handleLLMSTxt(w http.ResponseWriter, r *http.Request) {
 	apiPrefix := "/api/" + s.cfg.Server.APIVersion
 	apiBase := s.BuildURL(r, apiPrefix)
 	endpoints := make([]string, 0)
-	_ = chi.Walk(s.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if strings.HasPrefix(route, "/api/") {
-			endpoints = append(endpoints, fmt.Sprintf("- %s %s", method, s.BuildURL(r, route)))
+	for _, route := range s.apiRoutes {
+		if route.Internal || !strings.HasPrefix(route.Path, "/api/") {
+			continue
 		}
-		return nil
-	})
+		endpoints = append(endpoints, fmt.Sprintf("- %s %s - %s", route.Method, s.BuildURL(r, route.Path), route.Summary))
+	}
 	endpoints = append(endpoints, "- GET "+s.BuildURL(r, "/server/healthz"))
 	sort.Strings(endpoints)
 	apiContact := strings.TrimSpace(s.cfg.Web.APIContact)

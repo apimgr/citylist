@@ -15,7 +15,7 @@ func EnforcePrivatePaths(configDir, dataDir string) error {
 	}
 	privateDirs := []string{
 		dropinDir,
-		filepath.Join(configDir, "assets"),
+		filepath.Join(dataDir, "assets"),
 		filepath.Join(configDir, "ssl"),
 		filepath.Join(configDir, "tor"),
 		filepath.Join(configDir, "i2p"),
@@ -27,23 +27,23 @@ func EnforcePrivatePaths(configDir, dataDir string) error {
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			return fmt.Errorf("create private directory %s: %w", directory, err)
 		}
-		info, err := os.Lstat(directory)
+		resolvedDirectory, err := filepath.EvalSymlinks(directory)
+		if err != nil {
+			return fmt.Errorf("resolve private directory %s: %w", directory, err)
+		}
+		info, err := os.Stat(resolvedDirectory)
 		if err != nil {
 			return fmt.Errorf("inspect private directory %s: %w", directory, err)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("private path %s has mode %04o and is not a directory", directory, info.Mode().Perm())
 		}
-		if err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
+		if err := filepath.WalkDir(resolvedDirectory, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
 			if entry.Type()&os.ModeSymlink != 0 {
-				info, err := entry.Info()
-				if err != nil {
-					return fmt.Errorf("inspect private path %s: %w", path, err)
-				}
-				return fmt.Errorf("private path %s has mode %04o and is a symbolic link", path, info.Mode().Perm())
+				return nil
 			}
 			mode := os.FileMode(0600)
 			if entry.IsDir() {
@@ -68,17 +68,21 @@ func EnforcePrivatePaths(configDir, dataDir string) error {
 		}
 	}
 	for _, file := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml")} {
-		info, err := os.Lstat(file)
+		resolvedFile, err := filepath.EvalSymlinks(file)
 		if os.IsNotExist(err) {
 			continue
 		}
+		if err != nil {
+			return fmt.Errorf("resolve private file %s: %w", file, err)
+		}
+		info, err := os.Stat(resolvedFile)
 		if err != nil {
 			return fmt.Errorf("inspect private file %s: %w", file, err)
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("private path %s has mode %04o and is not a regular file", file, info.Mode().Perm())
 		}
-		if err := os.Chmod(file, 0600); err != nil {
+		if err := os.Chmod(resolvedFile, 0600); err != nil {
 			return fmt.Errorf("secure private file %s with mode 0600 (current %04o): %w", file, info.Mode().Perm(), err)
 		}
 	}

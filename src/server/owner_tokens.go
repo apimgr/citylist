@@ -1035,6 +1035,9 @@ func (s *Server) updateOwnerTokenUse(ctx context.Context, tokenID, ownerID strin
 }
 
 func (s *Server) ownerBearerIdentity(r *http.Request, updateUse bool) (ownerIdentity, bool) {
+	if isHeadRequest(r) {
+		updateUse = false
+	}
 	parts := strings.Fields(r.Header.Get("Authorization"))
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 		metrics.AuthAttempts.WithLabelValues("owner_token", "failed").Inc()
@@ -1071,7 +1074,7 @@ func (s *Server) ownerCookieIdentity(w http.ResponseWriter, r *http.Request, ref
 	if err != nil {
 		return ownerIdentity{}, false
 	}
-	identity, valid := s.lookupOwnerToken(r.Context(), cookie.Value, true)
+	identity, valid := s.lookupOwnerToken(r.Context(), cookie.Value, !isHeadRequest(r))
 	if !valid && s.validOperatorToken(cookie.Value) {
 		identity = ownerIdentity{ID: "system", Kind: "operator", Scope: "global", Prefix: "adm_"}
 		valid = true

@@ -57,7 +57,17 @@ func TestRegisteredPagesAndErrorsConformToHTMLRequirements(t *testing.T) {
 				resolvedLinks[requestPath] = response.Code
 				return response.Code
 			})
+			assertRegisteredHubLinks(t, rec.Body.Bytes(), path)
 		})
+	}
+
+	for _, page := range serverPageRegistry {
+		if page.Hub == "" {
+			continue
+		}
+		if strings.Count(page.Path, "/") != strings.Count("/server/"+page.Hub, "/")+1 {
+			t.Errorf("registered page %s is not a direct child of its %s hub", page.Path, page.Hub)
+		}
 	}
 
 	for _, status := range []int{
@@ -71,6 +81,45 @@ func TestRegisteredPagesAndErrorsConformToHTMLRequirements(t *testing.T) {
 			s.renderError(rec, req, status, "private error details")
 			assertPageConformance(t, rec.Body.Bytes(), "/error-test", nil)
 		})
+	}
+}
+
+func assertRegisteredHubLinks(t *testing.T, body []byte, path string) {
+	t.Helper()
+	var hub string
+	switch path {
+	case "/server/preferences":
+		hub = "preferences"
+	case "/server/help":
+		hub = "help"
+	default:
+		return
+	}
+	doc, err := htmlparser.Parse(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("parse hub %s: %v", path, err)
+	}
+	want := make(map[string]int)
+	for _, page := range serverPageRegistry {
+		if page.Hub == hub {
+			want[page.Path]++
+		}
+	}
+	got := make(map[string]int)
+	walkHTML(doc, func(node *htmlparser.Node) {
+		if node.Type == htmlparser.ElementNode && node.Data == "a" && hasAncestorClass(node, "hub-list") {
+			got[attrValue(node, "href")]++
+		}
+	})
+	for page, count := range want {
+		if got[page] != count {
+			t.Errorf("hub %s lists registered page %s %d times; want %d", path, page, got[page], count)
+		}
+	}
+	for page, count := range got {
+		if want[page] != count {
+			t.Errorf("hub %s lists unregistered or duplicate page %s %d times", path, page, count)
+		}
 	}
 }
 

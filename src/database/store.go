@@ -30,9 +30,21 @@ type Store struct {
 	writeDB *sql.DB
 	readDB  *sql.DB
 	remote  bool
+	dialect string
 	memory  bool
 	cache   *localCache
 	tokenIDColumn string
+	rateMu sync.Mutex
+	rateCounters map[string]rateCounterState
+	rateCancel context.CancelFunc
+	rateDone chan struct{}
+}
+
+type rateCounterState struct {
+	count int64
+	previous int64
+	start int64
+	updated int64
 }
 
 // OpenLibSQL opens bounded read and single-writer pools for a remote libSQL URL.
@@ -60,7 +72,47 @@ func OpenLibSQL(rawURL, token string, pool PoolConfig) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, err
 	}
-	return &Store{writeDB: writeDB, readDB: readDB, remote: true}, nil
+	return &Store{writeDB: writeDB, readDB: readDB, remote: true, dialect: "libsql"}, nil
+}
+
+
+// OpenSQL opens a pooled PostgreSQL, MySQL/MariaDB, or MSSQL store.
+func OpenSQL(driverName, dsn string, pool PoolConfig) (*Store, error) {
+	name, err := sqlDriverName(driverName)
+	if err != nil {
+		return nil, err
+	}
+	if pool.MaxOpen < 1 {
+		pool.MaxOpen = 25
+	}
+	if pool.MaxIdle < 0 {
+		return nil, errors.New("database pool max_idle must not be negative")
+	}
+	maxLifetime, err := parseDuration(pool.MaxLifetime, 5*time.Minute)
+	if err != nil {
+		return nil, fmt.Errorf("invalid database pool max_lifetime: %w", err)
+	}
+	maxIdleTime, err := parseDuration(pool.MaxIdleTime, time.Minute)
+	if err != nil {
+		return nil, fmt.Errorf("invalid database pool max_idle_time: %w", err)
+	}
+	writer, err := sql.Open(name, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s writer: %w", driverName, err)
+	}
+	reader, err := sql.Open(name, dsn)
+	if err != nil {
+		_ = writer.Close()
+		return nil, fmt.Errorf("open %s reader: %w", driverName, err)
+	}
+	for _, handle := range []*sql.DB{writer, reader} {
+		handle.SetMaxOpenConns(pool.MaxOpen)
+		handle.SetMaxIdleConns(min(pool.MaxOpen, pool.MaxIdle))
+		handle.SetConnMaxLifetime(maxLifetime)
+		handle.SetConnMaxIdleTime(maxIdleTime)
+	}
+	store := &Store{writeDB: writer, readDB: reader, remote: true, dialect: strings.ToLower(driverName)}
+	return store, nil
 }
 
 // Reader exposes query operations without exposing write-capable handles.
@@ -128,7 +180,7 @@ func OpenSQLite(path string, pool PoolConfig) (*Store, error) {
 	readDB.SetConnMaxLifetime(maxLifetime)
 	readDB.SetConnMaxIdleTime(maxIdleTime)
 
-	store := &Store{writeDB: writeDB, readDB: readDB}
+	store := &Store{writeDB: writeDB, readDB: readDB, dialect: "sqlite"}
 	if err := store.ping(); err != nil {
 		_ = readDB.Close()
 		_ = writeDB.Close()
@@ -174,7 +226,7 @@ func OpenSQLiteMemory(pool PoolConfig) (*Store, error) {
 	readDB.SetMaxIdleConns(min(pool.MaxOpen, pool.MaxIdle))
 	readDB.SetConnMaxLifetime(maxLifetime)
 	readDB.SetConnMaxIdleTime(maxIdleTime)
-	store := &Store{writeDB: writeDB, readDB: readDB, memory: true}
+	store := &Store{writeDB: writeDB, readDB: readDB, memory: true, dialect: "sqlite"}
 	if err := store.ping(); err != nil {
 		_ = readDB.Close()
 		_ = writeDB.Close()
@@ -324,44 +376,60 @@ func (s *Store) HasColumn(ctx context.Context, table, column string) (bool, erro
 		defer s.dbMu.RUnlock()
 		ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
 		defer cancel()
-		return hasDatabaseColumn(ctx, s.readDB, DatabaseObjectName(table, "libsql"), column)
+		return hasDatabaseColumn(ctx, s.readDB, DatabaseObjectName(table, map[bool]string{true: "libsql", false: "sqlite"}[remote]), s.dialect, column)
 	}
 	s.dbMu.RUnlock()
 	found := false
 	err := s.Read(ctx, func(ctx context.Context, reader Reader) (retErr error) {
 		var err error
-		found, err = hasDatabaseColumn(ctx, reader, table, column)
+		found, err = hasDatabaseColumn(ctx, reader, table, s.dialect, column)
 		return err
 	})
 	return found, err
 }
 
-func hasDatabaseColumn(ctx context.Context, reader Reader, table, column string) (bool, error) {
-	rows, err := reader.QueryContext(ctx, "PRAGMA table_info("+table+")")
+func hasDatabaseColumn(ctx context.Context, reader Reader, table, dialect, column string) (bool, error) {
+	rows, err := columnInfoRows(ctx, reader, table, dialect)
 	if err != nil {
 		return false, err
 	}
-	found := false
+	defer rows.Close()
 	for rows.Next() {
 		var ordinal, notNull, primaryKey int
 		var name, columnType string
 		var defaultValue any
 		if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = rows.Close()
 			return false, err
 		}
 		if name == column {
-			found = true
+			return true, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return false, err
 	}
-	if err := rows.Close(); err != nil {
-		return false, err
+	return false, nil
+}
+
+func columnInfoRows(ctx context.Context, queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, table, dialect string) (*sql.Rows, error) {
+	if !simpleIdentifier(table) {
+		return nil, fmt.Errorf("database table name is invalid")
 	}
-	return found, nil
+	switch dialect {
+	case "postgres":
+		query := `SELECT ordinal_position - 1, column_name, data_type, CASE WHEN is_nullable = 'NO' THEN 1 ELSE 0 END, column_default, CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage ku ON tc.constraint_name = ku.constraint_name AND tc.table_schema = ku.table_schema WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND ku.column_name = c.column_name) THEN 1 ELSE 0 END FROM information_schema.columns c WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position`
+		return queryer.QueryContext(ctx, query, table)
+	case "mysql":
+		query := `SELECT ordinal_position - 1, column_name, column_type, CASE WHEN is_nullable = 'NO' THEN 1 ELSE 0 END, column_default, CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position`
+		return queryer.QueryContext(ctx, query, table)
+	case "mssql":
+		query := `SELECT c.column_id - 1, c.name, TYPE_NAME(c.user_type_id), CASE WHEN c.is_nullable = 0 THEN 1 ELSE 0 END, dc.definition, CASE WHEN EXISTS (SELECT 1 FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id WHERE i.is_primary_key = 1 AND i.object_id = c.object_id AND ic.column_id = c.column_id) THEN 1 ELSE 0 END FROM sys.columns c LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id WHERE c.object_id = OBJECT_ID(?) ORDER BY c.column_id`
+		return queryer.QueryContext(ctx, query, table)
+	default:
+		return queryer.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	}
 }
 
 func simpleIdentifier(value string) bool {
@@ -387,6 +455,17 @@ func (s *Store) WriteExcluded(ctx context.Context, fn func(*sql.Tx) error) error
 	return s.write(ctx, fn, false)
 }
 
+func (s *Store) writeRemoteExcluded(ctx context.Context, fn func(*sql.Tx) error) error {
+	if s == nil || !s.remote || fn == nil {
+		return errors.New("remote excluded write requires a remote database and callback")
+	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	writeCtx, cancel := context.WithTimeout(ctx, defaultWriteTimeout)
+	defer cancel()
+	return s.writeOnce(writeCtx, fn)
+}
+
 func (s *Store) write(ctx context.Context, fn func(*sql.Tx) error, syncCache bool) error {
 	if fn == nil {
 		return errors.New("database write callback is required")
@@ -395,11 +474,28 @@ func (s *Store) write(ctx context.Context, fn func(*sql.Tx) error, syncCache boo
 	defer s.dbMu.RUnlock()
 	if s.cache != nil {
 		s.cache.mu.RLock()
-		offline := s.cache.offline
-		s.cache.mu.RUnlock()
-		if offline {
-			return errors.New("database is in offline read-only cache mode")
+		offline, recovering := s.cache.offline, s.cache.recovering
+		if recovering {
+			s.cache.mu.RUnlock()
+			return errors.New("database mirror is synchronizing with the remote primary")
 		}
+		if offline {
+			hasSnapshot := !s.cache.dirty && len(s.cache.metadata) == len(cacheTables())
+			for _, table := range cacheTables() {
+				if metadata, ok := s.cache.metadata[table]; !ok || metadata.syncedAt.IsZero() {
+					hasSnapshot = false
+					break
+				}
+			}
+			if s.remote && hasSnapshot {
+				err := s.cache.store.Write(ctx, fn)
+				s.cache.mu.RUnlock()
+				return err
+			}
+			s.cache.mu.RUnlock()
+			return errors.New("database is in offline cache mode without a writable mirror")
+		}
+		s.cache.mu.RUnlock()
 	}
 	ctx, cancel := context.WithTimeout(ctx, defaultWriteTimeout)
 	defer cancel()
@@ -411,11 +507,13 @@ func (s *Store) write(ctx context.Context, fn func(*sql.Tx) error, syncCache boo
 		if waited > time.Second {
 			slog.Warn("db.busy", "wait_ms", waited.Milliseconds(), "caller", "database.Write")
 		}
+		if s.remote && err != nil && s.cache != nil && s.cache.offlineMode && isRemoteUnavailable(err) && s.cache.hasSnapshot() {
+			s.cache.markOffline(ctx, err)
+			return s.writeOfflineCache(ctx, fn)
+		}
 		if s.remote || !isBusy(err) {
 			if err != nil && s.cache != nil && s.cache.offlineMode && isRemoteUnavailable(err) && s.cache.hasSnapshot() {
-				s.cache.mu.Lock()
-				s.cache.offline = true
-				s.cache.mu.Unlock()
+				s.cache.markOffline(ctx, err)
 			}
 			if err == nil && syncCache && s.cache != nil {
 				if syncErr := s.cache.sync(ctx, s); syncErr != nil {
@@ -450,6 +548,21 @@ func (s *Store) write(ctx context.Context, fn func(*sql.Tx) error, syncCache boo
 		}
 	}
 	return err
+}
+
+func (s *Store) writeOfflineCache(ctx context.Context, fn func(*sql.Tx) error) error {
+	if s == nil || s.cache == nil {
+		return errors.New("database has no local mirror")
+	}
+	s.cache.mu.RLock()
+	defer s.cache.mu.RUnlock()
+	if s.cache.recovering {
+		return errors.New("database mirror is synchronizing with the remote primary")
+	}
+	if !s.cache.offline || s.cache.dirty || len(s.cache.metadata) != len(cacheTables()) {
+		return errors.New("database is in offline cache mode without a writable mirror")
+	}
+	return s.cache.store.Write(ctx, fn)
 }
 
 // ProbeWrite updates the dedicated health metadata row to verify writes work.
@@ -573,6 +686,23 @@ func jitter(attempt int) time.Duration {
 	return time.Duration(rand.Int63n(int64(limit)))
 }
 
+func isIndexExistsError(err error, dialect string) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	switch dialect {
+	case "mysql":
+		return strings.Contains(message, "duplicate key name") || strings.Contains(message, "error 1061")
+	case "mssql":
+		return strings.Contains(message, "already an object named") || strings.Contains(message, "already exists")
+	case "postgres":
+		return strings.Contains(message, "already exists")
+	default:
+		return strings.Contains(message, "already exists")
+	}
+}
+
 func isBusy(err error) bool {
 	if err == nil {
 		return false
@@ -581,11 +711,24 @@ func isBusy(err error) bool {
 	return strings.Contains(message, "SQLITE_BUSY") || strings.Contains(message, "SQLITE_LOCKED") || strings.Contains(message, "DATABASE IS LOCKED")
 }
 
+// schemaExecutor is either the transactional handle used by SQLite, libSQL,
+// PostgreSQL and MSSQL or the pooled connection used for MySQL DDL, which
+// commits implicitly on that server.
+type schemaExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // EnsureSchema creates the shared application tables and indexes idempotently.
 func (s *Store) EnsureSchema(ctx context.Context) error {
+	if s.remote {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+	}
 	legacyTokenKey := false
 	var err error
-	err = s.Write(ctx, func(tx *sql.Tx) error {
+	applySchema := func(tx schemaExecutor) error {
 		for _, statement := range schemaStatements {
 			if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE TABLE") {
 				continue
@@ -594,14 +737,14 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 				return fmt.Errorf("apply schema statement: %w", err)
 			}
 		}
-		if err := applyCanonicalColumnRenames(ctx, tx, s.remote); err != nil {
+		if err := applyCanonicalColumnRenames(ctx, tx, s.remote, s.dialect); err != nil {
 			return err
 		}
-		legacyTokenKey, err = ensureSchemaColumns(ctx, tx, s.remote)
+		legacyTokenKey, err = ensureSchemaColumns(ctx, tx, s.remote, s.dialect)
 		if err != nil {
 			return err
 		}
-		if err := migrateSchemaData(ctx, tx, s.remote, legacyTokenKey); err != nil {
+		if err := migrateSchemaData(ctx, tx, s.remote, s.dialect, legacyTokenKey); err != nil {
 			return err
 		}
 		for _, statement := range schemaStatements {
@@ -609,17 +752,24 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			if !strings.HasPrefix(upper, "CREATE INDEX") && !strings.HasPrefix(upper, "CREATE UNIQUE INDEX") {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
+			if _, err := tx.ExecContext(ctx, statement); err != nil && !isIndexExistsError(err, s.dialect) {
 				return fmt.Errorf("apply schema index: %w", err)
 			}
 		}
 		if legacyTokenKey {
-			if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`); err != nil {
+			if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`); err != nil && !isIndexExistsError(err, s.dialect) {
 				return fmt.Errorf("create api_tokens.public_id unique index: %w", err)
 			}
 		}
 		return nil
-	})
+	}
+	if s.dialect == "mysql" {
+		err = applySchema(s.writeDB)
+	} else if s.remote {
+		err = s.writeOnce(ctx, func(tx *sql.Tx) error { return applySchema(tx) })
+	} else {
+		err = s.Write(ctx, func(tx *sql.Tx) error { return applySchema(tx) })
+	}
 	if err == nil {
 		if legacyTokenKey {
 			s.tokenIDColumn = "public_id"
@@ -629,6 +779,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 	}
 	return err
 }
+
 
 func (s *Store) TokenIDColumn() string {
 	if s != nil && s.tokenIDColumn == "public_id" {
@@ -646,6 +797,9 @@ func (s *Store) AllowWeightedRate(ctx context.Context, key string, now time.Time
 	windowSeconds := int64(window / time.Second)
 	if windowSeconds < 1 {
 		return false, errors.New("weighted rate limit window must be at least one second")
+	}
+	if s.rateCounters != nil && !s.remote && s.dialect == "sqlite" {
+		return s.allowBufferedWeightedRate(key, now, windowSeconds, limit)
 	}
 	currentStart := now.UTC().Unix() / windowSeconds * windowSeconds
 	allowed := false
@@ -692,6 +846,143 @@ func (s *Store) AllowWeightedRate(ctx context.Context, key string, now time.Time
 	return allowed, err
 }
 
+// StartRateCounterFlush restores durable SQLite counters and starts the
+// 30-second batch writer used by the default local database.
+func (s *Store) StartRateCounterFlush(ctx context.Context) error {
+	if s == nil || s.remote || s.dialect != "sqlite" {
+		return nil
+	}
+	s.rateMu.Lock()
+	if s.rateCounters != nil {
+		s.rateMu.Unlock()
+		return nil
+	}
+	s.rateCounters = make(map[string]rateCounterState)
+	s.rateMu.Unlock()
+	if err := s.Read(ctx, func(readCtx context.Context, reader Reader) error {
+		rows, err := reader.QueryContext(readCtx, `SELECT key, count, prev_count, window_start, updated_at FROM rate_limits`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			var state rateCounterState
+			if err := rows.Scan(&key, &state.count, &state.previous, &state.start, &state.updated); err != nil {
+				return err
+			}
+			s.rateMu.Lock()
+			s.rateCounters[key] = state
+			s.rateMu.Unlock()
+		}
+		return rows.Err()
+	}); err != nil {
+		s.rateMu.Lock()
+		s.rateCounters = nil
+		s.rateMu.Unlock()
+		return fmt.Errorf("restore rate-limit counters: %w", err)
+	}
+	workerCtx, cancel := context.WithCancel(context.Background())
+	s.rateMu.Lock()
+	s.rateCancel = cancel
+	s.rateDone = make(chan struct{})
+	done := s.rateDone
+	s.rateMu.Unlock()
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+				flushCtx, stop := context.WithTimeout(workerCtx, defaultWriteTimeout)
+				if err := s.flushRateCounters(flushCtx); err != nil {
+					slog.Error("database.rate_counter_flush_failed", "error", err)
+				}
+				stop()
+			}
+		}
+	}()
+	return nil
+}
+
+// StopRateCounterFlush stops the batch writer and persists its final snapshot.
+func (s *Store) StopRateCounterFlush(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.rateMu.Lock()
+	cancel, done := s.rateCancel, s.rateDone
+	s.rateCancel, s.rateDone = nil, nil
+	s.rateMu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+	return s.flushRateCounters(ctx)
+}
+
+func (s *Store) flushRateCounters(ctx context.Context) error {
+	s.rateMu.Lock()
+	if len(s.rateCounters) == 0 {
+		s.rateMu.Unlock()
+		return nil
+	}
+	snapshot := make(map[string]rateCounterState, len(s.rateCounters))
+	for key, state := range s.rateCounters {
+		snapshot[key] = state
+	}
+	s.rateMu.Unlock()
+	return s.WriteExcluded(ctx, func(tx *sql.Tx) error {
+		for key, state := range snapshot {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO rate_limits (key, count, prev_count, window_start, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET count=excluded.count, prev_count=excluded.prev_count, window_start=excluded.window_start, updated_at=excluded.updated_at`, key, state.count, state.previous, state.start, state.updated); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) allowBufferedWeightedRate(key string, now time.Time, windowSeconds int64, limit int) (bool, error) {
+	currentStart := now.UTC().Unix() / windowSeconds * windowSeconds
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	state := s.rateCounters[key]
+	if state.start == 0 {
+		state = rateCounterState{count: 1, start: currentStart, updated: now.UTC().Unix()}
+	} else if currentStart > state.start {
+		if currentStart-state.start == windowSeconds {
+			state.previous = state.count
+		} else {
+			state.previous = 0
+		}
+		state.count, state.start = 1, currentStart
+		state.updated = now.UTC().Unix()
+	} else {
+		state.count++
+		state.updated = now.UTC().Unix()
+	}
+	s.rateCounters[key] = state
+	if len(s.rateCounters) > 100000 {
+		for candidate, item := range s.rateCounters {
+			if now.UTC().Unix()-item.updated > 2*windowSeconds {
+				delete(s.rateCounters, candidate)
+			}
+		}
+	}
+	elapsed := now.UTC().Unix() - state.start
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed > windowSeconds {
+		elapsed = windowSeconds
+	}
+	weighted := float64(state.count) + float64(state.previous)*(1-float64(elapsed)/float64(windowSeconds))
+	return weighted <= float64(limit), nil
+}
+
 type schemaColumnRename struct {
 	table string
 	old   string
@@ -706,13 +997,13 @@ var canonicalSchemaRenames = []schemaColumnRename{
 }
 
 // ensureSchemaColumns adds nullable fields introduced after the initial schema.
-func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) (bool, error) {
+func ensureSchemaColumns(ctx context.Context, tx schemaExecutor, remote bool, dialect string) (bool, error) {
 	for _, column := range []struct{ table, name, definition string }{
 		{"rate_limits", "prev_count", "INTEGER NOT NULL DEFAULT 0"},
 		{"scheduler_tasks", "locked_by", "TEXT"},
 		{"scheduler_tasks", "locked_at", "INTEGER"},
 	} {
-		columns, err := tableColumnNames(ctx, tx, column.table, remote)
+		columns, err := tableColumnNames(ctx, tx, column.table, remote, dialect)
 		if err != nil {
 			return false, err
 		}
@@ -723,7 +1014,7 @@ func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) (bool, er
 			}
 		}
 	}
-	tokenColumns, err := tableColumnNames(ctx, tx, "api_tokens", remote)
+	tokenColumns, err := tableColumnNames(ctx, tx, "api_tokens", remote, dialect)
 	if err != nil {
 		return false, err
 	}
@@ -737,7 +1028,7 @@ func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) (bool, er
 			return false, fmt.Errorf("add api_tokens.scope: %w", err)
 		}
 	}
-	legacyTokenKey, err := legacyIntegerTokenKey(ctx, tx, remote)
+	legacyTokenKey, err := legacyIntegerTokenKey(ctx, tx, remote, dialect)
 	if err != nil {
 		return false, err
 	}
@@ -750,7 +1041,7 @@ func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) (bool, er
 		{"security_reports", "id_window", "BIGINT"},
 		{"scheduler_history", "finished_at", "INTEGER"},
 	} {
-		columns, err := tableColumnNames(ctx, tx, column.table, remote)
+		columns, err := tableColumnNames(ctx, tx, column.table, remote, dialect)
 		if err != nil {
 			return false, err
 		}
@@ -763,9 +1054,9 @@ func ensureSchemaColumns(ctx context.Context, tx *sql.Tx, remote bool) (bool, er
 	return legacyTokenKey, nil
 }
 
-func legacyIntegerTokenKey(ctx context.Context, tx *sql.Tx, remote bool) (legacy bool, retErr error) {
+func legacyIntegerTokenKey(ctx context.Context, tx schemaExecutor, remote bool, dialect string) (legacy bool, retErr error) {
 	table := DatabaseObjectName("api_tokens", map[bool]string{true: "libsql", false: "sqlite"}[remote])
-	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	rows, err := columnInfoRows(ctx, tx, table, dialect)
 	if err != nil {
 		return false, fmt.Errorf("inspect api_tokens key type: %w", err)
 	}
@@ -784,7 +1075,7 @@ func legacyIntegerTokenKey(ctx context.Context, tx *sql.Tx, remote bool) (legacy
 	return false, fmt.Errorf("api_tokens.id is missing")
 }
 
-func migrateSchemaData(ctx context.Context, tx *sql.Tx, remote, legacyTokenKey bool) error {
+func migrateSchemaData(ctx context.Context, tx schemaExecutor, remote bool, dialect string, legacyTokenKey bool) error {
 	if legacyTokenKey {
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM api_tokens WHERE public_id IS NULL OR public_id = ''`)
 		if err != nil {
@@ -822,7 +1113,7 @@ func migrateSchemaData(ctx context.Context, tx *sql.Tx, remote, legacyTokenKey b
 	if err := backfillLegacyReportWindows(ctx, tx, remote); err != nil {
 		return err
 	}
-	reportColumns, err := tableColumnNames(ctx, tx, "security_reports", remote)
+	reportColumns, err := tableColumnNames(ctx, tx, "security_reports", remote, dialect)
 	if err != nil {
 		return err
 	}
@@ -837,7 +1128,7 @@ func migrateSchemaData(ctx context.Context, tx *sql.Tx, remote, legacyTokenKey b
 	return nil
 }
 
-func backfillLegacyReportWindows(ctx context.Context, tx *sql.Tx, remote bool) error {
+func backfillLegacyReportWindows(ctx context.Context, tx schemaExecutor, remote bool) error {
 	table := DatabaseObjectName("security_reports", map[bool]string{true: "libsql", false: "sqlite"}[remote])
 	rows, err := tx.QueryContext(ctx, "SELECT tracking_id, created_at FROM "+table+" WHERE id_window IS NULL OR id_window = 0")
 	if err != nil {
@@ -897,9 +1188,9 @@ func parseDatabaseTimestamp(value string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unsupported timestamp %q", value)
 }
 
-func applyCanonicalColumnRenames(ctx context.Context, tx *sql.Tx, remote bool) error {
+func applyCanonicalColumnRenames(ctx context.Context, tx schemaExecutor, remote bool, dialect string) error {
 	for _, rename := range canonicalSchemaRenames {
-		columns, err := tableColumnNames(ctx, tx, rename.table, remote)
+		columns, err := tableColumnNames(ctx, tx, rename.table, remote, dialect)
 		if err != nil {
 			return err
 		}
@@ -914,12 +1205,12 @@ func applyCanonicalColumnRenames(ctx context.Context, tx *sql.Tx, remote bool) e
 	return nil
 }
 
-func tableColumnNames(ctx context.Context, tx *sql.Tx, table string, remote bool) (columns map[string]bool, retErr error) {
+func tableColumnNames(ctx context.Context, tx schemaExecutor, table string, remote bool, dialect string) (columns map[string]bool, retErr error) {
 	name := table
 	if remote {
 		name = DatabaseObjectName(table, "libsql")
 	}
-	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+name+")")
+	rows, err := columnInfoRows(ctx, tx, name, dialect)
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s columns: %w", table, err)
 	}
@@ -942,6 +1233,7 @@ func tableColumnNames(ctx context.Context, tx *sql.Tx, table string, remote bool
 
 // Close checkpoints the WAL and closes the reader before the writer.
 func (s *Store) Close() error {
+	rateFlushErr := s.StopRateCounterFlush(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), defaultWriteTimeout)
 	defer cancel()
 	if s.cache != nil {
@@ -965,7 +1257,7 @@ func (s *Store) Close() error {
 	}
 	readErr := closeDatabase(s.readDB)
 	writeErr := closeDatabase(s.writeDB)
-	return errors.Join(checkpointErr, cacheErr, readErr, writeErr)
+	return errors.Join(rateFlushErr, checkpointErr, cacheErr, readErr, writeErr)
 }
 
 // PoolStats reports open and in-use database connections across the read and write pools.

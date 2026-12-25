@@ -37,6 +37,7 @@ var (
 	RateLimitRequests     *prometheus.CounterVec
 	RateLimitBlocked      *prometheus.CounterVec
 	AuthAttempts          *prometheus.CounterVec
+	RemoteLogDropped      *prometheus.CounterVec
 	OwnerTokensActive     *prometheus.GaugeVec
 	CitiesTotal           prometheus.Gauge
 	ZipcodesTotal         prometheus.Gauge
@@ -91,6 +92,7 @@ func Init(durationBuckets, sizeBuckets []float64) {
 		RateLimitRequests = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "ratelimit_requests_total", Help: "Total requests handled by rate limits"}, []string{"limit", "status"})
 		RateLimitBlocked = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "ratelimit_blocked_total", Help: "Requests blocked by rate limits"}, []string{"limit"})
 		AuthAttempts = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "auth_attempts_total", Help: "Total authentication attempts"}, []string{"method", "status"})
+		RemoteLogDropped = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "remote_log_dropped_events_total", Help: "Remote log events dropped because a sink queue was full"}, []string{"sink"})
 		OwnerTokensActive = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "owner_tokens_active", Help: "Active owner tokens by token kind"}, []string{"kind"})
 		CitiesTotal = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: "cities_total", Help: "Number of city records available"})
 		ZipcodesTotal = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: "zipcodes_total", Help: "Number of ZIP code records available"})
@@ -114,7 +116,7 @@ func Init(durationBuckets, sizeBuckets []float64) {
 			DBQueriesTotal, DBQueryDuration, DBConnectionsOpen, DBConnectionsInUse, DBErrors,
 			CacheHits, CacheMisses, CacheEvictions, CacheSize, CacheBytes,
 			SchedulerTasksTotal, SchedulerTaskDuration, SchedulerTasksRunning, SchedulerLastRun,
-			RateLimitRequests, RateLimitBlocked, AuthAttempts, OwnerTokensActive, CitiesTotal, ZipcodesTotal,
+			RateLimitRequests, RateLimitBlocked, AuthAttempts, RemoteLogDropped, OwnerTokensActive, CitiesTotal, ZipcodesTotal,
 			AppInfo, AppUptime, AppStartTime, SystemCPUUsage, SystemMemoryUsage, SystemMemoryUsed, SystemMemoryTotal,
 			SystemDiskUsage, SystemDiskUsed, SystemDiskTotal, GoGoroutines, GoMemAlloc, GoMemSys, GoGCRuns, GoGCPauseTotal,
 		)

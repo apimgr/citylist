@@ -157,8 +157,12 @@ func dnsKeyPathFromYAML(data []byte) (string, bool, error) {
 	if len(document.Content) == 0 {
 		return "", false, nil
 	}
-	server := yamlMapValue(document.Content[0], "server")
-	ssl := yamlMapValue(server, "ssl")
+	root := document.Content[0]
+	ssl := yamlMapValue(root, "ssl")
+	if ssl == nil {
+		server := yamlMapValue(root, "server")
+		ssl = yamlMapValue(server, "ssl")
+	}
 	letsEncrypt := yamlMapValue(ssl, "letsencrypt")
 	credentials := yamlMapValue(letsEncrypt, "dns_credentials")
 	keyFile := yamlMapValue(credentials, dnsUpdateTSIGFileKey)

@@ -139,6 +139,9 @@ func (s *Server) csrfToken(w http.ResponseWriter, r *http.Request) string {
 	if !s.cfg.Server.CSRF.Enabled {
 		return ""
 	}
+	if isHeadRequest(r) {
+		return ""
+	}
 	if token, ok := r.Context().Value(csrfTokenContextKey{}).(string); ok {
 		return token
 	}

@@ -14,7 +14,9 @@ Jenkinsfile
 volumes/
 
 # Tests (not needed in production image)
-tests/
+tests/*
+!tests/e2e/
+!tests/e2e/**
 
 # Documentation (not needed in container)
 docs/

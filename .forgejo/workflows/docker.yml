@@ -4,9 +4,9 @@ on:
   push:
     branches: [main]
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
       - '*.*.*'
-      - '??????????????-beta'
+      - '*-beta'
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -16,19 +16,19 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: docker-${{ forgejo.ref }}
-  cancel-in-progress: ${{ forgejo.ref == 'refs/heads/main' }}
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
   PROJECT_NAME: citylist
   # Registry auto-detected from Gitea instance (works with self-hosted)
   # Format: {gitea-server}/owner/repo -> extracts server for registry
-  IMAGE_NAME: ${{ forgejo.repository }}
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build-standard:
     runs-on: ubuntu-26.04
-    if: (forgejo.event_name == 'push' && (forgejo.ref == 'refs/heads/main' || startsWith(forgejo.ref, 'refs/tags/'))) || (forgejo.event_name == 'workflow_dispatch' && forgejo.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     permissions:
       contents: read
       packages: write
@@ -46,49 +46,51 @@ jobs:
         run: |
           # Extract registry from Gitea server URL (works with self-hosted)
           # Example: https://git.example.com -> git.example.com
-          SERVER_URL="${{ forgejo.server_url }}"
+          SERVER_URL="${{ github.server_url }}"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
-          echo "REGISTRY=${REGISTRY}" >> $FORGEJO_ENV
+          echo "REGISTRY=${REGISTRY}" >> "$GITHUB_ENV"
 
       - name: Log in to Container Registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           registry: ${{ env.REGISTRY }}
-          username: ${{ forgejo.actor }}
-          password: ${{ secrets.FORGEJO_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
+          set_env() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"; }
+          set_env COMMIT_ID "$(git rev-parse --short=7 HEAD)"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> $FORGEJO_ENV
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $FORGEJO_ENV
-          fi
-          echo "YYMM=$(date +"%y%m")" >> $FORGEJO_ENV
-          if [[ "${{ forgejo.ref }}" == refs/tags/* ]]; then
-            VERSION="${FORGEJO_REF_NAME}"
-            if [[ "$VERSION" =~ ^[0-9]{14}-beta$ ]]; then
-              echo "VERSION=$VERSION" >> $FORGEJO_ENV
-              echo "IS_BETA=true" >> $FORGEJO_ENV
-              echo "IS_TAG=false" >> $FORGEJO_ENV
-            elif [[ "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "VERSION=${VERSION#v}" >> $FORGEJO_ENV
-              echo "IS_BETA=false" >> $FORGEJO_ENV
-              echo "IS_TAG=true" >> $FORGEJO_ENV
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="$SECRET_OFFICIAL_SITE"; fi
+          case "$SITE" in ''|http://*|https://*) ;; *) echo "::error::OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
+          set_env OFFICIAL_SITE "$SITE"
+          set_env YYMM "$(date -u +%y%m)"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+            if [[ "$VERSION" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then
+              set_env VERSION "$VERSION"
+              set_env IS_BETA "true"
+              set_env IS_TAG "false"
+            elif [[ "$VERSION" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              set_env VERSION "${VERSION#[vV]}"
+              set_env IS_BETA "false"
+              set_env IS_TAG "true"
             else
               echo "Unsupported Docker release tag: $VERSION" >&2
               exit 1
             fi
           else
-            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
-            echo "IS_TAG=false" >> $FORGEJO_ENV
+            set_env VERSION "$(git rev-parse --short=7 HEAD)"
+            set_env IS_TAG "false"
           fi
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $FORGEJO_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $FORGEJO_ENV
+          set_env BUILD_EPOCH "${BUILD_EPOCH}"
+          set_env BUILD_DATE "$(date -u -d "@${BUILD_EPOCH}" +'%Y-%m-%dT%H:%M:%SZ')"
 
       - name: Determine tags (standard)
         id: tags
@@ -104,7 +106,7 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           fi
 
-          echo "tags=$TAGS" >> $FORGEJO_OUTPUT
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
       - name: Build and push (standard)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -130,9 +132,9 @@ jobs:
             org.opencontainers.image.version=${{ env.VERSION }}
             org.opencontainers.image.created=${{ env.BUILD_DATE }}
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
-            org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             org.opencontainers.image.licenses=MIT
           annotations: |
             manifest:org.opencontainers.image.vendor=apimgr
@@ -143,9 +145,9 @@ jobs:
             manifest:org.opencontainers.image.version=${{ env.VERSION }}
             manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
-            manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             manifest:org.opencontainers.image.licenses=MIT
 
       - name: Verify published standard image
@@ -153,7 +155,7 @@ jobs:
 
   build-devel:
     runs-on: ubuntu-26.04
-    if: (forgejo.event_name == 'schedule' || forgejo.event_name == 'workflow_dispatch' || forgejo.event_name == 'push') && forgejo.ref == 'refs/heads/main'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
@@ -169,30 +171,32 @@ jobs:
 
       - name: Set registry from server URL
         run: |
-          SERVER_URL="${{ forgejo.server_url }}"
+          SERVER_URL="${{ github.server_url }}"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
-          echo "REGISTRY=${REGISTRY}" >> $FORGEJO_ENV
+          echo "REGISTRY=${REGISTRY}" >> "$GITHUB_ENV"
 
       - name: Log in to Container Registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           registry: ${{ env.REGISTRY }}
-          username: ${{ forgejo.actor }}
-          password: ${{ secrets.FORGEJO_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
+          set_env() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"; }
+          set_env COMMIT_ID "$(git rev-parse --short=7 HEAD)"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> $FORGEJO_ENV
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $FORGEJO_ENV
-          fi
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="$SECRET_OFFICIAL_SITE"; fi
+          case "$SITE" in ''|http://*|https://*) ;; *) echo "::error::OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
+          set_env OFFICIAL_SITE "$SITE"
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $FORGEJO_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $FORGEJO_ENV
+          set_env BUILD_EPOCH "${BUILD_EPOCH}"
+          set_env BUILD_DATE "$(date -u -d "@${BUILD_EPOCH}" +'%Y-%m-%dT%H:%M:%SZ')"
 
       - name: Build and push (devel)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -216,9 +220,9 @@ jobs:
             org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
             org.opencontainers.image.created=${{ env.BUILD_DATE }}
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
-            org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             org.opencontainers.image.licenses=MIT
           annotations: |
             manifest:org.opencontainers.image.vendor=apimgr
@@ -228,9 +232,9 @@ jobs:
             manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
             manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
-            manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             manifest:org.opencontainers.image.licenses=MIT
 
       - name: Verify published devel image
